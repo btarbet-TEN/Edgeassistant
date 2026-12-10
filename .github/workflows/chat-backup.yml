@@ -1,0 +1,36 @@
+name: Private chat backup
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '31 7 * * 0'
+    - cron: '41 8 * * *'
+permissions:
+  contents: read
+concurrency:
+  group: edge-chat-backups
+  cancel-in-progress: false
+jobs:
+  archive:
+    if: github.repository == 'btarbet-TEN/Edgeassistant' && vars.EDGE_BACKUPS_ENABLED == 'true' && github.ref_name == 'release/edge-production'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y rclone
+      - if: github.event.schedule != '41 8 * * *'
+        run: npm ci --omit=dev --ignore-scripts --no-audit
+      - if: github.event.schedule != '41 8 * * *'
+        run: bash ops/chat-backup.sh backup
+        env:
+          SUPABASE_DATABASE_URL: ${{ secrets.SUPABASE_DATABASE_URL }}
+          SUPABASE_DATABASE_CA: ${{ secrets.SUPABASE_DATABASE_CA }}
+          BACKUP_PUBLIC_KEY: ${{ secrets.BACKUP_PUBLIC_KEY }}
+          RCLONE_CONFIG_EDGE_TOKEN: ${{ secrets.EDGE_DRIVE_OAUTH_TOKEN }}
+          EDGE_DRIVE_FOLDER_ID: ${{ vars.EDGE_DRIVE_FOLDER_ID }}
+      - if: github.event.schedule == '41 8 * * *'
+        run: bash ops/chat-backup.sh prune
+        env:
+          RCLONE_CONFIG_EDGE_TOKEN: ${{ secrets.EDGE_DRIVE_OAUTH_TOKEN }}
+          EDGE_DRIVE_FOLDER_ID: ${{ vars.EDGE_DRIVE_FOLDER_ID }}
