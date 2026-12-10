@@ -29,12 +29,19 @@ export default async function AdminPage({
 
   const store = getLogStore();
   const now = new Date();
-  const [days, top, conversations, recent] = await Promise.all([
+  const overview = await Promise.all([
+    store.recentSaveFailures(),
     store.dailyStats(30, now),
     store.topItems(monthKey(now)),
     searching ? null : store.listConversations((page - 1) * PAGE_SIZE, PAGE_SIZE),
     searching ? store.recentExchanges(SEARCH_DEPTH) : null,
-  ]);
+  ]).catch(() => null);
+  if (!overview) return (
+    <main className="admin-main"><AdminHeader />
+      <p role="alert">Chat history is temporarily unavailable. Recent conversations may be missing. Refresh to check again.</p>
+    </main>
+  );
+  const [failures, days, top, conversations, recent] = overview;
 
   const matches = recent?.filter((x) => matchesFilter(x, filter) && matchesQuery(x, q)) ?? [];
   const totalPages = conversations ? Math.max(1, Math.ceil(conversations.total / PAGE_SIZE)) : 1;
@@ -43,12 +50,18 @@ export default async function AdminPage({
     <main className="admin-main">
       <AdminHeader />
 
+      {failures.count > 0 && failures.last && (
+        <p role="alert">Chat history may be incomplete. {failures.count} saves failed in the last 24 hours.
+          {" "}Most recent failure: {formatTime(failures.last.getTime())}.</p>
+      )}
+
       <form method="get" action="/admin/export" className="export-form" aria-label="Export chats">
         <label htmlFor="export-days">Export date range</label>
         <select id="export-days" name="days" defaultValue="30">
           <option value="30">Last 30 days</option>
           <option value="90">Last 90 days</option>
           <option value="365">Last 365 days</option>
+          <option value="all">All time</option>
         </select>
         <button className="btn primary" type="submit">Export chats (CSV)</button>
       </form>

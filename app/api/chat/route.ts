@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { FRIENDLY_ERROR, runChat, type ChatEvent } from "@/lib/chat";
-import { CONVERSATION_ID, hashVisitor, newExchangeId, recordExchange, type ExchangeLog } from "@/lib/chat-log";
+import { CONVERSATION_ID, getLogStore, hashVisitor, newExchangeId, recordExchange, type ExchangeLog } from "@/lib/chat-log";
 import { costOf } from "@/lib/pricing";
 import { checkRateLimit, RATE_LIMIT_MESSAGE, reserveModelTurn, visitorKey } from "@/lib/rate-limit";
 import { SUPPORT_EMAIL } from "@/lib/config";
@@ -47,7 +47,7 @@ export async function POST(request: Request) {
 
   try {
     if (!(await checkRateLimit(ip))) {
-      await recordExchange({ ...log, status: "rate_limited" });
+      await getLogStore().countBlockedRequest().catch(() => console.error("Could not count a blocked request"));
       return Response.json({ error: RATE_LIMIT_MESSAGE }, { status: 429 });
     }
     if (!isSupport && !(await reserveModelTurn())) {

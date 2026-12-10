@@ -4,7 +4,7 @@ import { memberUrl, type Catalog, type CatalogItem } from "../lib/catalog";
 import { retrieve } from "../lib/retrieve";
 import { CERTIFICATE_FORM, supportReply } from "../lib/support";
 
-test("follow-up retrieval uses prior context and sends only bounded excerpts", () => {
+test("follow-up retrieval uses prior context and uses transcript terms only for ranking", () => {
   const items: CatalogItem[] = [
     { id: "dec", kind: "Resource", title: "December Lesson Planning Menu", author: "", description: "Activities for fourth grade", url: "https://thatmusicteacher.thrivecart.com/l/menu" },
     { id: "story", kind: "Workshop", title: "Music and Movement", author: "", description: "Movement activities", url: "https://thatmusicteacher.thrivecart.com/l/story" },
@@ -18,8 +18,8 @@ test("follow-up retrieval uses prior context and sends only bounded excerpts", (
   };
   assert.deepEqual([...retrieve(catalog, "What about fourth grade?", ["December planning menu"]).items.keys()], ["dec"]);
   const workshop = retrieve(catalog, "storytelling workshop", []);
-  assert.equal(workshop.excerpts[0].id, "story");
-  assert.ok(workshop.excerpts[0].snippet.length <= 400);
+  assert.deepEqual(workshop.transcriptMatches, ["story"]);
+  assert.ok(!JSON.stringify(workshop).includes("Opening remarks"));
   assert.ok(!workshop.promptText.includes("thrivecart.com"));
   assert.equal(retrieve(catalog, "bassoon", []).items.size, 0);
 });

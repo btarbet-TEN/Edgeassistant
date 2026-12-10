@@ -5,9 +5,9 @@ import {
   RESOURCES_TABLE,
   isReviewPreview,
 } from "./config";
-import { gunzipSync } from "node:zlib";
+import { gzipSync, gunzipSync } from "node:zlib";
 import { createHash } from "node:crypto";
-import { databaseScope, getDatabase, type DatabaseJson } from "./database";
+import { databaseScope, getDatabase } from "./database";
 
 export type ItemKind = "Resource" | "Workshop";
 
@@ -44,7 +44,7 @@ function snapshotKey() {
     process.env.AIRTABLE_MASTERCLASSES_APPROVED_VIEW,
     process.env.APPROVED_MEMBER_LINK_ORIGINS,
   ];
-  return "edge:catalog:v1:" + createHash("sha256").update(JSON.stringify(policy)).digest("hex").slice(0, 16);
+  return "edge:catalog:v2:" + createHash("sha256").update(JSON.stringify(policy)).digest("hex").slice(0, 16);
 }
 let cached: Catalog | null = null;
 let retryAfter = 0;
@@ -80,10 +80,14 @@ async function refreshCatalog(): Promise<Catalog> {
   const key = snapshotKey();
   if (sql) {
     try {
-      const [row] = await sql<{ body: Snapshot }[]>`
-        select body from edge_assistant.catalog_snapshots where scope = ${scope} and cache_key = ${key}
+      const [row] = await sql<{ body: string | Snapshot }[]>`
+        select body from edge_assistant.catalog_snapshots
+        where scope = ${scope} and cache_key in (${key}, ${key.replace(":v2:", ":v1:")})
+        and loaded_at > ${cached?.loadedAt ?? 0} order by loaded_at desc limit 1
       `;
-      const snapshot = row?.body;
+      const snapshot: Snapshot | undefined = typeof row?.body === "string"
+        ? JSON.parse(gunzipSync(Buffer.from(row.body, "base64")).toString("utf8"))
+        : row?.body;
       if (snapshot && (!cached || snapshot.loadedAt > cached.loadedAt)) {
         const items = new Map(snapshot.items.filter((item) => memberUrl(item.url)).map((item) => [item.id, item]));
         const transcripts = new Map(snapshot.transcripts.filter(([id]) => items.has(id)));
@@ -105,7 +109,7 @@ async function refreshCatalog(): Promise<Catalog> {
       };
       await sql`
         insert into edge_assistant.catalog_snapshots (scope, cache_key, loaded_at, body)
-        values (${scope}, ${key}, ${catalog.loadedAt}, ${sql.json(body as unknown as DatabaseJson)})
+        values (${scope}, ${key}, ${catalog.loadedAt}, ${sql.json(gzipSync(JSON.stringify(body)).toString("base64"))})
         on conflict (scope, cache_key) do update set loaded_at = excluded.loaded_at, body = excluded.body
         where catalog_snapshots.loaded_at < excluded.loaded_at
       `;

@@ -65,6 +65,9 @@ export const REVIEW_FLAGS = {
 export type ReviewFlag = keyof typeof REVIEW_FLAGS;
 
 export interface LogStore {
+  recentSaveFailures(): Promise<{ count: number; last: Date | null }>;
+  countBlockedRequest(): Promise<void>;
+  exportBatches(since: number): AsyncGenerator<ExchangeLog[]>;
   recordResourceClick(): Promise<void>;
   deleteConversation(id: string): Promise<void>;
   getReviewFlags(id: string): Promise<ReviewFlag[]>;
@@ -130,8 +133,8 @@ export function getLogStore(): LogStore {
 export async function recordExchange(x: ExchangeLog): Promise<void> {
   try {
     await getLogStore().save(x);
-  } catch (err) {
-    console.error("Could not save chat log:", err instanceof Error ? err.message : err);
+  } catch {
+    console.error("EDGE_CHAT_SAVE_FAILED");
   }
 }
 
@@ -193,6 +196,31 @@ class PostgresLogStore implements LogStore {
         `;
       }
     });
+  }
+
+  async recentSaveFailures() {
+    const [summary] = await this.sql<{ count: number; last: Date | null }[]>`
+      select coalesce(sum(failures), 0)::int as count, max(last_failure) as last
+      from edge_assistant.save_failure_reports
+      where scope = ${databaseScope()} and last_failure >= now() - interval '24 hours'
+    `;
+    return summary;
+  }
+
+  async *exportBatches(since: number) {
+    const query = this.sql<{ body: ExchangeLog }[]>`
+      select body from edge_assistant.exchanges where scope = ${databaseScope()} and occurred_at >= ${new Date(since)}
+      order by occurred_at, id
+    `;
+    for await (const rows of query.cursor(250)) yield rows.map(({ body }) => body);
+  }
+
+  async countBlockedRequest() {
+    await this.sql`
+      insert into edge_assistant.blocked_hours (scope, hour, hits)
+      values (${databaseScope()}, date_trunc('hour', now() at time zone 'UTC') at time zone 'UTC', 1)
+      on conflict (scope, hour) do update set hits = blocked_hours.hits + 1
+    `;
   }
 
   async recordResourceClick() {
@@ -294,9 +322,19 @@ class PostgresLogStore implements LogStore {
         errors, rate_limited as "rateLimited", clicks
       from edge_assistant.daily_stats where scope = ${databaseScope()} and day = any(${keys}::date[])
     `;
+    const blocks = await this.sql<{ day: string; count: number }[]>`
+      select (hour at time zone ${TIME_ZONE})::date::text as day, sum(hits)::int as count
+      from edge_assistant.blocked_hours where scope = ${databaseScope()}
+      and hour >= (${keys[keys.length - 1]}::date::timestamp at time zone ${TIME_ZONE})
+      group by 1
+    `;
+    const blocked = new Map(blocks.map((row) => [row.day, row.count]));
     const byDay = new Map(rows.map((row) => [row.day, row]));
-    return keys.map((day) => byDay.get(day) ?? {
-      day, messages: 0, conversations: 0, costUsd: 0, noRecs: 0, errors: 0, rateLimited: 0, clicks: 0,
+    return keys.map((day) => {
+      const stats = byDay.get(day) ?? {
+        day, messages: 0, conversations: 0, costUsd: 0, noRecs: 0, errors: 0, rateLimited: 0, clicks: 0,
+      };
+      return { ...stats, rateLimited: stats.rateLimited + (blocked.get(day) ?? 0) };
     });
   }
 
@@ -313,6 +351,7 @@ export class MemoryLogStore implements LogStore {
   private exchanges: ExchangeLog[] = [];
 
   private deleted = new Set<string>();
+  private blockedHours = new Map<number, number>();
   private clicks = new Map<string, number>();
   private reviews = new Map<string, ReviewFlag[]>();
 
@@ -320,6 +359,20 @@ export class MemoryLogStore implements LogStore {
     if (!this.deleted.has(x.conversationId) && !this.exchanges.some(({ id }) => id === x.id)) {
       this.exchanges.push(structuredClone(x));
     }
+  }
+
+  async recentSaveFailures() {
+    return { count: 0, last: null };
+  }
+
+  async *exportBatches(since: number) {
+    const rows = this.exchanges.filter(x => x.at >= since).sort((a,b) => a.at - b.at || a.id.localeCompare(b.id));
+    for (let start = 0; start < rows.length; start += 250) yield rows.slice(start, start + 250);
+  }
+
+  async countBlockedRequest() {
+    const hour = Math.floor(Date.now() / 3600000) * 3600000;
+    this.blockedHours.set(hour, (this.blockedHours.get(hour) ?? 0) + 1);
   }
 
   async recordResourceClick() {
@@ -387,7 +440,7 @@ export class MemoryLogStore implements LogStore {
         costUsd: xs.reduce((n, x) => n + (Number.isFinite(x.costUsd) ? (x.costUsd ?? 0) : 0), 0),
         noRecs: xs.filter(isNoRec).length,
         errors: xs.filter((x) => x.status === "error").length,
-        rateLimited: xs.filter((x) => x.status === "rate_limited").length,
+        rateLimited: xs.filter((x) => x.status === "rate_limited").length + [...this.blockedHours].reduce((n, [at, hits]) => n + (dayKey(new Date(at)) === day ? hits : 0), 0),
         clicks: this.clicks.get(day) ?? 0,
       };
     });

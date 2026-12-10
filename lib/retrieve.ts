@@ -1,5 +1,5 @@
 import { buildPromptText, isReportedBrokenMemberUrl, type Catalog } from "./catalog";
-import { bestSnippet, keywords } from "./transcripts";
+import { keywords } from "./transcripts";
 
 type SearchRow = { id: string; title: Set<string>; description: Set<string>; transcript: Set<string>; menuMonth?: string };
 const indexes = new WeakMap<Catalog, SearchRow[]>();
@@ -105,13 +105,12 @@ export function retrieve(catalog: Catalog, current: string, prior: string[]) {
     .sort((a, b) => b.score - a.score || a.row.id.localeCompare(b.row.id)).slice(0, 8);
 
   const items = new Map(ranked.map(({ row }) => [row.id, catalog.items.get(row.id)!]));
-  const excerpts = ranked.filter(({ row }) => catalog.transcripts.has(row.id)).slice(0, 3).map(({ row }) => ({
-    id: row.id,
-    snippet: bestSnippet(catalog.transcripts.get(row.id)!, evidence).replace(/https?:\/\/\S+/gi, ""),
-  }));
+  const transcriptMatches = ranked.filter(({ row }) =>
+    evidence.some((term) => matches(row.transcript, term)),
+  ).map(({ row }) => row.id);
   const exactMenu = matchingMenu && items.size === 1 && !/\b20\d{2}\b/.test(text)
     ? items.values().next().value
     : undefined;
   const unavailableMenu = matchingMenu && !items.size ? month : undefined;
-  return { items, excerpts, exactMenu, unavailableMenu, promptText: buildPromptText(items) };
+  return { items, transcriptMatches, exactMenu, unavailableMenu, promptText: buildPromptText(items) };
 }

@@ -5,14 +5,15 @@ import { csvCell } from "@/lib/csv";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const MAX_ROWS = 50_000;
+export const maxDuration = 300;
 
 // CSV download of every message in the last N days.
 export async function GET(request: Request) {
   if (!(await isAdmin())) return new Response("Unauthorized", { status: 401 });
+  const all = new URL(request.url).searchParams.get("days") === "all";
   const days = Math.min(365, Math.max(1, Number(new URL(request.url).searchParams.get("days")) || 30));
-  const since = Date.now() - days * 24 * 60 * 60 * 1000;
-  const rows = await getLogStore().exchangesSince(since, MAX_ROWS);
+  const since = all ? 0 : Date.now() - days * 24 * 60 * 60 * 1000;
+  const batches = getLogStore().exportBatches(since);
 
   const header = [
     "time_utc",
@@ -34,14 +35,26 @@ export async function GET(request: Request) {
     "cost_usd",
     "duration_ms",
   ];
-  const lines = [header.join(",")];
-  for (const x of rows) lines.push(toRow(x).map(csvCell).join(","));
-
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(encoder.encode("\uFEFF" + header.join(",") + "\r\n"));
+    },
+    async pull(controller) {
+      const next = await batches.next();
+      if (next.done) return controller.close();
+      const lines = next.value.map(x => toRow(x).map(csvCell).join(","));
+      controller.enqueue(encoder.encode(lines.join("\r\n") + "\r\n"));
+    },
+    async cancel() {
+      await batches.return(undefined);
+    },
+  });
   const date = new Date().toISOString().slice(0, 10);
-  return new Response(`﻿${lines.join("\r\n")}\r\n`, {
+  return new Response(stream, {
     headers: {
       "Content-Type": "text/csv; charset=utf-8",
-      "Content-Disposition": `attachment; filename="edge-assistant-log-${days}d-${date}.csv"`,
+      "Content-Disposition": `attachment; filename="edge-assistant-log-${all ? "all" : days + "d"}-${date}.csv"`,
       "Cache-Control": "no-store",
     },
   });

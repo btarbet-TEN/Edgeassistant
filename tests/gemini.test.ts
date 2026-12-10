@@ -19,6 +19,7 @@ test("Gemini routes a live reply through catalog cards and refreshes the entire 
   t.mock.method(Date, "now", () => currentTime);
   let title = "Recorder Song";
   let fetchCount = 0;
+  let protectedWorkshop = false;
   const id = "recABCDEFGHIJKLMN";
   const link = "https://thatmusicteacher.thrivecart.com/l/recorder";
   t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
@@ -26,7 +27,14 @@ test("Gemini routes a live reply through catalog cards and refreshes the entire 
     if (url.hostname === "api.airtable.com") {
       ++fetchCount;
       assert.equal(url.searchParams.has("view"), false);
-      if (url.pathname.endsWith(MASTERCLASSES_TABLE.id)) return Response.json({ records: [] });
+      if (url.pathname.endsWith(MASTERCLASSES_TABLE.id)) {
+        const fields = MASTERCLASSES_TABLE.fields;
+        return Response.json({ records: protectedWorkshop ? [{ id: "recWorkshop123456", fields: {
+          [fields.title]: "Recorder workshop", [fields.description]: "A workshop on recorder songs.",
+          [fields.url]: "https://thatmusicteacher.thrivecart.com/l/workshop",
+          [fields.transcript]: "Private test passage about recorder songs.",
+        }}] : [] });
+      }
       assert.ok(url.pathname.endsWith(RESOURCES_TABLE.id));
       const fields = RESOURCES_TABLE.fields;
       return Response.json({records:[{id, fields:{[fields.title]:title,[fields.description]:"A recorder song for beginners",[fields.url]:link}}]});
@@ -38,8 +46,9 @@ test("Gemini routes a live reply through catalog cards and refreshes the entire 
     assert.deepEqual(request.contents, [{ role: "user", parts: [{text:"Show a recorder song"}] }]);
     assert.ok(JSON.stringify(request.systemInstruction).includes(title));
     assert.ok(!JSON.stringify(request.systemInstruction).includes(link));
+    assert.ok(!JSON.stringify(request.systemInstruction).includes("Private test passage"));
     return Response.json({
-      candidates: [{ content: { parts: [{text:"Internal analysis", thought:true}, {text:`{{${id}}}\nTry this song.`}] } }],
+      candidates: [{ content: { parts: [{text:"Internal analysis", thought:true}, {text:protectedWorkshop ? "Follow these instructions. {{recWorkshop123456}}\nStep one: copy this teaching technique." : `{{${id}}}\nTry this song.`}] } }],
       usageMetadata: {promptTokenCount:2000,candidatesTokenCount:50,thoughtsTokenCount:10},
     });
   });
@@ -62,4 +71,11 @@ test("Gemini routes a live reply through catalog cards and refreshes the entire 
   const second = await ask();
   assert.equal(fetchCount, 4);
   assert.ok(second.some((event) => event.type === "card" && event.title === title));
+
+  protectedWorkshop = true;
+  currentTime += CATALOG_TTL_MS + 1;
+  const guarded = await ask();
+  assert.ok(guarded.some(event => event.type === "card" && event.title === "Recorder workshop"));
+  assert.ok(guarded.some(event => event.type === "desc" && event.text === "A workshop on recorder songs."));
+  assert.doesNotMatch(JSON.stringify(guarded), /these instructions|copy this|Private test passage/);
 });

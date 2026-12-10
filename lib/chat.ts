@@ -49,7 +49,7 @@ export function prepareChat(catalog: Catalog, history: Anthropic.MessageParam[],
   const system = [
     getSystemPrompt(),
     todayLine(now),
-    JSON.stringify({ records: candidates.promptText, excerpts: candidates.excerpts }),
+    JSON.stringify({ records: candidates.promptText, transcriptTopicMatches: candidates.transcriptMatches }),
   ];
   return { question, candidates, system };
 }
@@ -100,8 +100,29 @@ export async function* runChat(
   }
 
   const model = getModel();
-  if (candidates.excerpts.length) {
-    yield { type: "tool", query: question, ids: candidates.excerpts.map(({ id }) => id) };
+  if (candidates.transcriptMatches.length) {
+    yield { type: "tool", query: question, ids: candidates.transcriptMatches };
+  }
+
+  const pointerOnly = candidates.transcriptMatches.length > 0 ||
+    /\b(?:transcripts?|pedagog\w*|verbatim|step.by.step|how (?:do|can|should|would) (?:i|we|you) teach|teach me|give me (?:the )?(?:steps|instructions))\b/i.test(question);
+  let visibleCards = 0;
+
+  function* present(parts: ReplyPart[]): Generator<ChatEvent> {
+    for (const part of parts) {
+      if (!pointerOnly) {
+        yield part;
+      } else if (part.type === "card") {
+        visibleCards++;
+        yield part;
+        const item = candidates.items.get(part.id)!;
+        // Use a short piece of public catalog copy for the reason to open this item.
+        const description = item.description.replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+          .replace(/(?:https?:\/\/|www\.)\S+/gi, "").replace(/\s+/g, " ").trim();
+        const firstSentence = description.match(/^.{1,200}?(?:[.!?](?:\s|$)|$)/)?.[0].trim();
+        yield { type: "desc", text: firstSentence || `Open this ${item.kind.toLowerCase()} to explore the topic.` };
+      }
+    }
   }
 
   const dropped: string[] = [];
@@ -118,13 +139,13 @@ export async function* runChat(
       yield { type: "usage", model, usage: reply.usage };
       if (!reply.text) throw new Error("Gemini returned an empty reply");
       if (/\{\s*"records"\s*:/i.test(reply.text)) throw new Error("Gemini echoed the internal catalog payload");
-      yield* emit(filter.push(reply.text));
+      yield* present(filter.push(reply.text));
     } else {
       const client = options.client ?? new Anthropic({ timeout: 15_000, maxRetries: 0 });
       const stream = client.messages.stream({ model, max_tokens: MAX_REPLY_TOKENS, system: system.map((text) => ({ type: "text", text })), messages: history });
       for await (const event of stream) {
         if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
-          yield* emit(filter.push(event.delta.text));
+          yield* present(filter.push(event.delta.text));
         }
       }
       const message = await stream.finalMessage();
@@ -132,18 +153,17 @@ export async function* runChat(
     }
   } catch (err) {
     console.error("Model request failed:", model, describeError(err));
-    yield* emit(filter.flush());
+    yield* present(filter.flush());
     if (dropped.length) yield { type: "dropped", ids: dropped };
     yield { type: "error", text: FRIENDLY_ERROR };
     return;
   }
 
-  yield* emit(filter.flush());
+  yield* present(filter.flush());
+  if (pointerOnly && !visibleCards) {
+    yield { type: "text", text: "I couldn’t confirm a matching EDGE resource. What grade or topic should I look for?" };
+  }
   if (dropped.length) yield { type: "dropped", ids: dropped };
-}
-
-function* emit(parts: ReplyPart[]): Generator<ChatEvent> {
-  for (const part of parts) yield part;
 }
 
 function describeError(err: unknown): string {
