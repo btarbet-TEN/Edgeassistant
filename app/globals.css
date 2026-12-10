@@ -99,22 +99,6 @@ textarea {
   letter-spacing: 0.01em;
 }
 
-.new-chat {
-  flex: none;
-  padding: 7px 12px;
-  border: 1.5px solid #fff;
-  border-radius: 999px;
-  background: transparent;
-  color: #fff;
-  font-weight: 600;
-  font-size: 13px;
-  cursor: pointer;
-}
-
-.new-chat:hover {
-  background: rgba(255, 255, 255, 0.16);
-}
-
 /* Conversation */
 .scroll {
   flex: 1;
@@ -171,20 +155,6 @@ textarea {
   font-weight: 600;
 }
 
-.footer p {
-  margin: 0;
-}
-
-.footer .notice {
-  margin-top: 2px;
-  font-size: 11px;
-}
-
-.footer a {
-  color: var(--teal-text-hover); /* 5.7:1 on the warm gray background */
-  font-weight: 600;
-}
-
 .msg.assistant.error {
   border-left-color: var(--orange);
 }
@@ -233,29 +203,6 @@ textarea {
     animation: none;
     opacity: 0.7;
   }
-}
-
-/* Starter chips */
-.chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.chip {
-  padding: 8px 14px;
-  border: 1.5px solid var(--teal-text);
-  border-radius: 999px;
-  background: var(--surface);
-  color: var(--teal-text);
-  font-size: 14px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.chip:hover {
-  background: var(--teal-tint);
-  color: #0a5f5a;
 }
 
 /* Resource cards */
@@ -347,12 +294,18 @@ textarea {
   flex: none;
 }
 
+.composer-field {
+  position: relative;
+  display: flex;
+  width: 100%;
+}
+
 .composer textarea {
-  flex: 1;
+  width: 100%;
   min-width: 0;
   min-height: 44px;
   max-height: 140px;
-  padding: 11px 14px;
+  padding: 11px 52px 11px 14px;
   border: 1.5px solid #8f8a84;
   border-radius: 12px;
   background: var(--surface);
@@ -373,25 +326,28 @@ textarea {
 }
 
 .send {
-  flex: none;
-  height: 44px;
-  padding: 0 18px;
-  border: none;
-  border-radius: 12px;
-  background: var(--teal-text);
-  color: #fff;
-  font-weight: 700;
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--teal-text);
   cursor: pointer;
 }
 
 .send:hover:not(:disabled) {
-  background: var(--teal-text-hover);
+  background: var(--teal-tint);
 }
 
 .send:disabled {
-  background: #a9a49e;
-  color: #1a1a1a;
-  cursor: not-allowed;
+  color: #9da5ae;
+  cursor: default;
 }
 
 .count {
@@ -405,14 +361,6 @@ textarea {
 .count.over {
   color: #b3360d;
   font-weight: 700;
-}
-
-.footer {
-  padding: 4px 16px 10px;
-  font-size: 12px;
-  color: var(--ink-soft);
-  text-align: center;
-  flex: none;
 }
 
 /* Shown when opened outside the member area */
@@ -438,3 +386,5 @@ textarea {
   margin: 0;
   color: var(--ink-soft);
 }
+
+.header.widget-header { padding-right: 48px; }

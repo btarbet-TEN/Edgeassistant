@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 import { requireAdmin } from "@/lib/admin-auth";
-import { CONVERSATION_ID, getLogStore } from "@/lib/chat-log";
+import { CONVERSATION_ID, getLogStore, REVIEW_FLAGS, type ReviewFlag } from "@/lib/chat-log";
 import { AdminHeader, exchangeFlags, Flags, formatCost, formatTime, Reply } from "../../ui";
 
 export const dynamic = "force-dynamic";
@@ -9,7 +9,8 @@ export default async function ConversationPage({ params }: { params: Promise<{ i
   await requireAdmin();
   const { id } = await params;
   if (!CONVERSATION_ID.test(id)) notFound();
-  const exchanges = await getLogStore().getConversation(id);
+  const store = getLogStore();
+  const [exchanges, flags] = await Promise.all([store.getConversation(id), store.getReviewFlags(id)]);
   if (!exchanges.length) notFound();
 
   const total = exchanges.reduce((n, x) => n + (Number.isFinite(x.costUsd) ? (x.costUsd ?? 0) : 0), 0);
@@ -23,6 +24,27 @@ export default async function ConversationPage({ params }: { params: Promise<{ i
           Started {formatTime(exchanges[0].at)} · visitor {exchanges[0].visitor} · {exchanges.length} message
           {exchanges.length === 1 ? "" : "s"} · {formatCost(total)} · ID {id}
         </p>
+      </section>
+
+      <section>
+        <h2>Review</h2>
+        <form method="post" action={`/admin/c/${id}/review`}>
+          <input type="hidden" name="action" value="flags" />
+          <fieldset>
+            <legend>Conversation flags</legend>
+            {(Object.entries(REVIEW_FLAGS) as [ReviewFlag, string][]).map(([flag, label]) => (
+              <label key={flag} style={{ display: "block" }}>
+                <input type="checkbox" name="flags" value={flag} defaultChecked={flags.includes(flag)} /> {label}
+              </label>
+            ))}
+          </fieldset>
+          <button className="btn primary" type="submit">Save flags</button>
+        </form>
+        <form method="post" action={`/admin/c/${id}/review`}>
+          <input type="hidden" name="action" value="delete" />
+          <label><input required type="checkbox" name="confirm" value="yes" /> Permanently delete this conversation</label>
+          <button className="btn ghost" type="submit">Delete conversation</button>
+        </form>
       </section>
 
       <ol className="exchanges">

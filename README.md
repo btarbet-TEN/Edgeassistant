@@ -1,85 +1,95 @@
-# Elementary Music EDGE Assistant
+# Elementary Music EDGE® Assistant
 
-A members-only chat assistant that recommends up to three Elementary Music EDGE resources or workshops from the Airtable catalog, with direct links. It runs inside an iframe on a members-only ThriveCart page.
+Next.js chat for ThriveCart Learn. Airtable is the editorial source. Gemini Flash-Lite is the first model selected for live evaluation. The direct API integration supports versions 2.5 and 3.1. The app also supports Claude and has a shared monthly request ceiling. Browser placement can be tested without an AI key, Airtable token, or Postgres.
 
-## How a reply is built
+## ThriveCart placement test
 
-1. Claude gets the system prompt (`prompts/system-prompt.txt`) plus the catalog: every resource and workshop with record ID, type, title, author or presenter, and description. URLs and transcripts are never sent to Claude. The prompt and catalog are a cached prefix, so the catalog is billed at the cache-read rate on repeat messages.
-2. Claude names an item only by writing `{{recXXXXXXXXXXXXXX}}` on its own line, followed by one sentence.
-3. The server (`lib/reply-filter.ts`) swaps each token for a card that uses the exact Airtable title and URL. It drops unknown IDs and logs them as errors, and removes any URL Claude writes on its own, except `mailto:hello@thatmusicteacher.com`.
-4. Claude has one tool, `search_transcripts(query)`. It runs a keyword search over the transcripts on the server and returns up to 5 workshop record IDs, each with a two-sentence snippet. Transcripts never reach the browser.
+Save the current Zapier snippets and where they are installed. Use one real regular member account and test each placement before cutover. Use a Vercel test URL that the browser can open without Vercel authentication, and set `ALLOWED_PARENT_ORIGINS` to the actual Learn origin. If Learn nests the custom block in another frame, every ancestor must allow the assistant iframe, and the floating button's scope depends on where Learn runs its script.
 
-The catalog is refreshed from Airtable at most every 5 minutes. Records without a URL are skipped.
+The initial placement-only build is on the isolated Vercel project `elementary-music-edge-assistant-staging`. Use `https://elementary-music-edge-assistant-staging-bryson-2285s-projects.vercel.app` for `https://YOUR-HOST` below. Model turns are disabled there. Ask “Where do I request a certificate?” or “This link is broken” to check that each embed can send and receive messages.
 
-## Editing the system prompt
-
-Edit `prompts/system-prompt.txt` and redeploy. The server adds one line after it, "Today's date is …", so requests like "this month's menu" work.
-
-## Environment variables (Vercel → Project → Settings → Environment Variables)
-
-| Name | Value |
-|---|---|
-| `ANTHROPIC_API_KEY` | Anthropic API key |
-| `AIRTABLE_TOKEN` | Airtable personal access token with `data.records:read` on base `appqNfq390NUKfoD9` |
-| `MODEL` | Optional. Defaults to `claude-haiku-4-5` |
-| `ALLOWED_PARENT_ORIGINS` | `https://thatmusicteacher.thrivecart.com` (comma-separated if more) |
-| `ADMIN_PASSWORD` | Password for the admin chat log at `/admin`. Admin is off when unset. Changing it signs everyone out. |
-| `LOG_SALT` | Optional. A long random string used to hash visitor IPs. Set it once and leave it, or visitor IDs change. Falls back to `ADMIN_PASSWORD`. |
-
-Rate limiting (30 messages an hour and 100 a day per IP address) needs **Upstash Redis**. Add it from the Vercel Marketplace (Storage → Upstash → Redis) and connect it to this project; it sets `KV_REST_API_URL` and `KV_REST_API_TOKEN` automatically. Without it, each server instance counts separately, which is much weaker.
-
-## Admin chat log
-
-Open `https://YOUR-APP.vercel.app/admin` directly (not inside ThriveCart) and sign in with `ADMIN_PASSWORD`.
-
-- **Overview:** messages, conversations, Claude cost and the share of questions with no recommendation over the last 7 and 30 days, a 14-day table, and this month's most recommended items.
-- **Conversations:** newest first. Each shows every member question, the reply as it was shown (text, cards and the exact links), any transcript searches Claude ran, invalid record IDs that were dropped, token usage, cost and response time.
-- **Search and filters:** text search over questions and replies, and filters for "No recommendation" (often a catalog gap), "Errors or invalid IDs" and "Rate limited". Search covers the latest 2,000 messages.
-- **CSV export** for the last 30, 90 or 365 days.
-
-Privacy: a conversation is grouped by a random ID the browser creates, which resets on "New chat". Visitors appear as a 12-character one-way hash of the IP address; raw IPs are never stored. Logs, including rate-limited attempts, delete themselves after 1 year. Members see "Chats are saved to help us improve the assistant." in the footer.
-
-Logs are stored in the same Upstash Redis as rate limiting. Without Redis they're kept in memory, which is for local development only: they vanish on restart and aren't shared between server instances.
-
-## Security
-
-- `Content-Security-Policy: frame-ancestors` comes from `ALLOWED_PARENT_ORIGINS`, so browsers refuse to show the page inside any other site. Opened directly in a tab, it shows a message pointing members to the member area.
-- `/api/chat` rejects any request whose `Origin` isn't the app's own domain.
-- Member messages are capped at 1,000 characters and Claude's replies at 800 tokens.
-- `/admin` can't be framed and isn't indexed. Sign-in uses a signed, HTTP-only cookie that lasts 12 hours, is limited to 10 attempts an hour per IP, and rejects cross-site form posts.
-
-## Colors and contrast
-
-White text on the brand teal `#12a99f` is 2.9:1, which fails WCAG AA at every size. Surfaces that carry text (the header, member bubbles and buttons) use **`#0c8079`** instead, which is 4.8:1 with white. The brand teal, gold and orange are used only where they don't carry text, except dark text on gold labels (10.7:1).
-
-## Embed code for ThriveCart
-
-Replace the `src` with the deployed URL:
+**Dedicated Assistant lesson**
 
 ```html
 <iframe
-  src="https://YOUR-APP.vercel.app/"
-  title="Elementary Music EDGE Assistant"
+  src="https://YOUR-HOST/"
+  title="Elementary Music EDGE® Assistant"
   width="100%"
-  height="720"
-  style="width:100%;height:720px;max-height:85vh;min-height:520px;border:0;border-radius:12px;display:block;"
-  allow="clipboard-write"
-  loading="lazy"
+  height="680"
+  style="width:100%;height:680px;max-height:80vh;border:0;border-radius:12px;display:block;"
   referrerpolicy="strict-origin-when-cross-origin"
+  loading="lazy"
 ></iframe>
 ```
 
-## Development
+**Main module library custom HTML block**
 
-```bash
-npm install
-cp .env.example .env.local   # fill in values
-npm run dev
-npm test                     # unit tests: link filter, transcript search, request checks
-npm run lint                 # type check
-npm run test:questions       # 24-question live test → test-results/report.md
+```html
+<script src="https://YOUR-HOST/widget.js" defer></script>
 ```
 
-To view the chat locally it has to be framed by an allowed parent. Set `ALLOWED_PARENT_ORIGINS=http://localhost:3001`, build and start the app, then run `npm run screenshots`. It serves a stand-in parent page on port 3001 and saves phone and desktop screenshots to `test-results/screenshots/`. Add `-- --sample` to render a stored conversation without calling the API.
+Open the library as a member. Visit lessons through Learn navigation, open lessons directly, and reload. Verify the script survives the HTML editor, the avatar appears on each target page, and it starts collapsed on each fresh page. Check the launcher, close button, keyboard focus, scrolling, and member links on desktop and mobile. If Learn only loads the block on its own page, put the same snippet into a Learn-wide custom-code placement if the account offers one. The loader guards against duplicate snippets on one page. The supplied portrait is bundled at `public/avatar.png`. The placeholder is used if the portrait fails to load.
 
-The avatar is `public/avatar.jpg`. Until that file exists, a placeholder is shown.
+For an isolated placement test set `EMBED_TEST_PAGE=1`, add the hosted test page's own origin to `ALLOWED_PARENT_ORIGINS`, and visit `/embed-test`. This page simulates the two placements. It intentionally bypasses Learn itself. Certificate and support requests work without model or catalog credentials. Keep this route disabled for member deployments.
+
+## Catalog and operations
+
+- Provide an Airtable PAT scoped to record reads on the existing base, and set `AIRTABLE_CATALOG_SCOPE=base` to read both catalog tables in full. Filtered-view deployments can supply two view IDs instead. The app syncs Resources and Masterclasses by stable field ID and checks for changes at most five minutes after the last refresh when requests continue. It retains the last successful snapshot in Supabase Postgres and retries failures on demand. Idle deployments refresh on the next search.
+- The lesson migration table `TCL -> TCA` had 68 records marked **Not Started** when inspected. It is excluded. The default URL policy allows only member lesson links on `thatmusicteacher.thrivecart.com`. Google Drive and Docs links require review with a regular member account before making them eligible. Approve rows in Airtable and configure any additional eligible origins only after confirming their access controls.
+- The reusable lexical index scores titles, descriptions and transcripts with the current question and up to three prior member messages. The model receives up to ten candidates, with at most three short workshop excerpts. Cards come only from the shortlist and are assembled server-side with a maximum of three unique records. Account, broken-link, and certificate routes have fixed app responses.
+- Configure Supabase Postgres before enabling AI in production. Set `MODEL=gemini-2.5-flash-lite` or `MODEL=gemini-3.1-flash-lite` and set `AI_GATEWAY_USE_OIDC=1` on the approved Vercel project. A direct Google API deployment can use `GEMINI_API_KEY` instead. AI calls are limited to one per turn with a 15-second provider timeout, zero retries, and an 800-token output limit. The arrival-month ceiling defaults to 6,000 model-eligible turns and is shared across instances. Configure Vercel/provider spend alerts on the actual account and review monthly budget, daily errors, no-match rate, click volume, and response time after launch.
+- Admin sign-in uses a Google OAuth web client. Register the deployment’s exact `/admin/oauth/callback` URL in Google Cloud. In Vercel set `ADMIN_GOOGLE_CLIENT_ID`, `ADMIN_GOOGLE_CLIENT_SECRET`, `ADMIN_GOOGLE_ORIGIN` (the HTTPS origin without the path), and `ADMIN_GOOGLE_EMAILS` (comma-separated exact addresses). Removing an address revokes its app sessions on redeploy.
+- At `/admin`, reviewers can read and flag a conversation for frustration, repeated follow-ups, or an unresolved request. The Export chats control downloads CSV for the last 30, 90, or 365 days. A confirmed deletion removes the transcript, indexes, and flags while retaining non-identifying daily totals. New conversations are retained indefinitely. Chat history from the in-memory prototype isn’t migrated. Confirm the Supabase backup retention window and document how to handle deletions after a backup restore.
+- The admin reports token usage, cost, errors, no-match turns and aggregate resource clicks. Per-conversation response time is shown on each exchange. Model cost reporting depends on the model identifier having a current entry in `lib/pricing.ts`.
+
+## Supabase connection
+
+Apply the SQL in `supabase/migrations` using a privileged migration connection. It creates a private schema and a non-login `edge_assistant_app` role. Create a dedicated login role with a strong password and grant it membership in `edge_assistant_app`. Keep its connection string server-side in `SUPABASE_DATABASE_URL`. On Vercel use Supabase’s **transaction pooler** with verified TLS (`sslmode=verify-full`) and the dedicated login in place of the default Postgres owner. The app disables prepared statements for transaction pooling.
+
+Set `SUPABASE_DATABASE_CA` to the PEM certificate downloaded from Supabase’s Database Settings when the pooler certificate chain requires a Supabase root. The app uses that root only for the database connection.
+
+Preview and Production rows use separate database scopes. This keeps test transcripts out of production exports and keeps their rate limits independent.
+
+## Cost worksheet
+
+Illustrative model-only estimates assume 2,500 input and 250 output tokens per AI turn at the current code's Haiku 4.5 price inputs of $1/$5 per million tokens. Replace the assumptions with measured usage before choosing a provider. For a second candidate compare matched replay turns using its current input and output prices, relevance scores and p95 latency.
+
+| Scenario | AI turns/month | Model/month | New transcripts/month | Transcript data at year one |
+|---|---:|---:|---:|---:|
+| Light | 400 | $1.50 | 1.6 MB | 19.2 MB |
+| Planning | 2,000 | $7.50 | 8 MB | 96 MB |
+| Busy | 6,000 | $22.50 | 24 MB | 288 MB |
+
+Transcript estimates assume 4 KB of data per AI turn. Postgres indexes, catalog snapshots, usage counters, and backup copies are additional. Verify Supabase plan limits and backup charges against the selected project. [Supabase pricing](https://supabase.com/pricing)
+
+For all three scenarios the application adds $0 in platform fees if the existing Vercel plan absorbs the traffic. A new Pro team has a $20 monthly platform fee including one deploying seat and $20 of usage credit. Use measured function time, invocations, build minutes and transfer to check headroom. The in-process index and standard Observability have $0 incremental vendor fees under these assumptions. Paid monitoring and backups are outside the estimates above. [Vercel Pro plan](https://vercel.com/docs/plans/pro-plan) · [Vercel Observability](https://vercel.com/docs/observability) · [Anthropic API pricing](https://platform.claude.com/docs/en/about-claude/pricing)
+
+Verify model-provider data retention and training terms for the account and API product in use.
+
+## Verification and cutover
+
+```sh
+npm ci
+npm run lint
+npm test
+npm run build
+ALLOWED_PARENT_ORIGINS=http://127.0.0.1:3001 npm start
+node --import tsx scripts/test-embeds.ts
+node --import tsx scripts/test-burst.ts
+```
+
+Run the 11 exported conversations against the approved catalog with a regular member account. Score exact, partial and no-match results. Pay special attention to December planning follow-ups, song notation, sixth-grade storytelling, certificate requests and broken links. Confirm the title and member destination for every recommendation. The repo's `npm run test:questions` is a supplementary question set.
+
+Run the 10/25/50 burst script in an isolated staging environment with `--live` to spend model calls on the three test prompts. Inspect the provider's throttling logs and the script's outcomes and p95. The default script tests support traffic only. On a hosted deployment use the expected test network setup, since the production per-IP limiter can reject synthetic traffic from a single IP. Confirm Airtable cold and warm outages, model timeouts and failed transcript writes against staging. Verify reviewer access, flags and deletion. Record and review all results before replacing the Zapier snippets.
+
+Keep the saved snippets for rollback as long as Zapier is available. After retirement, use this member-facing fallback if needed.
+
+```html
+<a href="mailto:hello@tarbeteducationnetwork.com">Email us for help finding an Elementary Music EDGE® resource</a>
+```
+
+### Regression checks
+
+- Run `npm test` for deterministic routing, recommendation filtering, and link suppression.
+- Run `npm run test:links -- "december"` with the catalog token configured to probe matching destinations anonymously. Omit the title filter to scan the catalog. Sign-in responses, redirects, and successful anonymous responses still require a regular member check for production approval.
+- On the authenticated AI review Preview, `/api/review-check?case=regressions` reruns the current catalog cases against live Airtable.

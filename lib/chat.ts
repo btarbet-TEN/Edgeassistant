@@ -2,20 +2,23 @@ import fs from "node:fs";
 import path from "node:path";
 import Anthropic from "@anthropic-ai/sdk";
 import { getCatalog, type Catalog } from "./catalog";
-import { getModel, MAX_REPLY_TOKENS, MAX_TOOL_ROUNDS } from "./config";
+import { generateGemini, isGeminiModel } from "./gemini";
+import { getModel, MAX_REPLY_TOKENS, SUPPORT_EMAIL } from "./config";
+import type { TokenUsage } from "./pricing";
 import { ReplyFilter, type ReplyPart } from "./reply-filter";
-import { searchTranscripts } from "./transcripts";
+import { retrieve } from "./retrieve";
+import { supportReply } from "./support";
 
 export type ChatEvent =
   | ReplyPart
   | { type: "error"; text: string }
   // Internal events: used by the test script, never sent to the browser.
-  | { type: "usage"; model: string; usage: Anthropic.Usage }
+  | { type: "usage"; model: string; usage: TokenUsage }
   | { type: "tool"; query: string; ids: string[] }
   | { type: "dropped"; ids: string[] };
 
 export const FRIENDLY_ERROR =
-  "Sorry, I'm having trouble right now. Please try again in a moment, or email hello@thatmusicteacher.com if it keeps happening.";
+  `Sorry, I'm having trouble right now. Please try again in a moment, or email ${SUPPORT_EMAIL} if it keeps happening.`;
 
 let systemPrompt: string | null = null;
 
@@ -28,24 +31,6 @@ export function getSystemPrompt(): string {
   return systemPrompt;
 }
 
-const SEARCH_TOOL: Anthropic.Tool = {
-  name: "search_transcripts",
-  description:
-    "Keyword search across workshop transcripts. Returns up to 5 matching workshop record IDs, each with a two-sentence snippet showing where the topic comes up. Use it only when the catalog has no clear match.",
-  input_schema: {
-    type: "object",
-    properties: {
-      query: {
-        type: "string",
-        description: "A few keywords for the topic, for example \"call and response transitions\".",
-      },
-    },
-    required: ["query"],
-    additionalProperties: false,
-  },
-  eager_input_streaming: true,
-};
-
 function todayLine(now: Date): string {
   const date = now.toLocaleDateString("en-US", {
     weekday: "long",
@@ -55,6 +40,18 @@ function todayLine(now: Date): string {
     timeZone: "America/New_York",
   });
   return `Today's date is ${date}.`;
+}
+
+export function prepareChat(catalog: Catalog, history: Anthropic.MessageParam[], now = new Date()) {
+  const userMessages = history.filter(({ role }) => role === "user").map(({ content }) => String(content));
+  const question = userMessages.pop() ?? "";
+  const candidates = retrieve(catalog, question, userMessages);
+  const system = [
+    getSystemPrompt(),
+    todayLine(now),
+    JSON.stringify({ records: candidates.promptText, excerpts: candidates.excerpts }),
+  ];
+  return { question, candidates, system };
 }
 
 export interface RunChatOptions {
@@ -71,7 +68,11 @@ export async function* runChat(
   history: Anthropic.MessageParam[],
   options: RunChatOptions = {},
 ): AsyncGenerator<ChatEvent> {
-  const client = options.client ?? new Anthropic();
+  const support = supportReply(String(history.at(-1)?.content ?? ""));
+  if (support) {
+    yield { type: "text", text: support };
+    return;
+  }
   let catalog: Catalog;
   try {
     catalog = await getCatalog();
@@ -81,75 +82,56 @@ export async function* runChat(
     return;
   }
 
+  const { question, candidates, system } = prepareChat(catalog, history, options.now);
+  if (candidates.unavailableMenu) {
+    const month = candidates.unavailableMenu[0].toUpperCase() + candidates.unavailableMenu.slice(1);
+    yield { type: "text", text: `The link for the ${month} Lesson Planning Menu is currently unavailable. For help accessing it, email ${SUPPORT_EMAIL}.` };
+    return;
+  }
+  if (!candidates.items.size && /\b(?:exactly|only show|only want|won['’]t work for me|sheet music|notation|nutcracker)\b/i.test(question)) {
+    yield { type: "text", text: "I couldn’t find an EDGE resource that matches those requirements." };
+    return;
+  }
+  if (candidates.exactMenu) {
+    const { id, kind, title, url } = candidates.exactMenu;
+    yield { type: "card", id, kind, title, url };
+    yield { type: "desc", text: "This is the menu for the month you requested. Open it to see the activities and their grade guidance." };
+    return;
+  }
+
   const model = getModel();
-  const system: Anthropic.TextBlockParam[] = [
-    { type: "text", text: getSystemPrompt() },
-    // Cache breakpoint: tools + system prompt + catalog form the cached prefix.
-    { type: "text", text: catalog.promptText, cache_control: { type: "ephemeral" } },
-    // Changes daily, so it sits after the breakpoint.
-    { type: "text", text: todayLine(options.now ?? new Date()) },
-  ];
+  if (candidates.excerpts.length) {
+    yield { type: "tool", query: question, ids: candidates.excerpts.map(({ id }) => id) };
+  }
 
   const dropped: string[] = [];
   const filter = new ReplyFilter(
-    (id) => catalog.items.get(id),
+    (id) => candidates.items.get(id),
     (id) => {
       dropped.push(id);
       console.error(`Dropped unknown record ID from reply: ${JSON.stringify(id)}`);
     },
   );
-  const messages: Anthropic.MessageParam[] = [...history];
-  let emittedText = false;
-
   try {
-    for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
-      const lastRound = round === MAX_TOOL_ROUNDS;
-      const stream = client.messages.stream({
-        model,
-        max_tokens: MAX_REPLY_TOKENS,
-        system,
-        tools: [SEARCH_TOOL],
-        // On the last allowed round Claude must answer with what it has.
-        tool_choice: lastRound ? { type: "none" } : { type: "auto" },
-        messages,
-      });
-
-      if (emittedText) yield* emit(filter.push("\n\n"));
+    if (isGeminiModel(model)) {
+      const reply = await generateGemini(model, history, system);
+      yield { type: "usage", model, usage: reply.usage };
+      if (!reply.text) throw new Error("Gemini returned an empty reply");
+      if (/\{\s*"records"\s*:/i.test(reply.text)) throw new Error("Gemini echoed the internal catalog payload");
+      yield* emit(filter.push(reply.text));
+    } else {
+      const client = options.client ?? new Anthropic({ timeout: 15_000, maxRetries: 0 });
+      const stream = client.messages.stream({ model, max_tokens: MAX_REPLY_TOKENS, system: system.map((text) => ({ type: "text", text })), messages: history });
       for await (const event of stream) {
         if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
-          const parts = filter.push(event.delta.text);
-          if (parts.length) emittedText = true;
-          yield* emit(parts);
+          yield* emit(filter.push(event.delta.text));
         }
       }
       const message = await stream.finalMessage();
       yield { type: "usage", model: message.model, usage: message.usage };
-
-      const toolUses = message.content.filter((b): b is Anthropic.ToolUseBlock => b.type === "tool_use");
-      if (message.stop_reason !== "tool_use" || toolUses.length === 0) break;
-
-      messages.push({ role: "assistant", content: message.content });
-      const results: Anthropic.ToolResultBlockParam[] = [];
-      for (const use of toolUses) {
-        const query = (use.input as { query?: unknown } | null)?.query;
-        if (use.name !== SEARCH_TOOL.name || typeof query !== "string" || !query.trim() || query.length > 300) {
-          results.push({ type: "tool_result", tool_use_id: use.id, is_error: true, content: "Invalid input: pass a short keyword query string." });
-          continue;
-        }
-        const matches = searchTranscripts(catalog.transcripts, query, 5).filter((m) => catalog.items.has(m.id));
-        yield { type: "tool", query, ids: matches.map((m) => m.id) };
-        results.push({
-          type: "tool_result",
-          tool_use_id: use.id,
-          content: matches.length
-            ? matches.map((m) => `${m.id}\nSnippet: ${m.snippet}`).join("\n\n")
-            : "No transcripts matched.",
-        });
-      }
-      messages.push({ role: "user", content: results });
     }
   } catch (err) {
-    console.error("Claude request failed:", describeError(err));
+    console.error("Model request failed:", model, describeError(err));
     yield* emit(filter.flush());
     if (dropped.length) yield { type: "dropped", ids: dropped };
     yield { type: "error", text: FRIENDLY_ERROR };

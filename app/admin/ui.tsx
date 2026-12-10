@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { cardsOf, type ExchangeLog, type LoggedPart } from "@/lib/chat-log";
+import { isNoRec, type ExchangeLog, type LoggedPart } from "@/lib/chat-log";
 
 const TIME_ZONE = "America/New_York";
 
@@ -53,7 +53,7 @@ export function Flags({ noRecs, errors, dropped, rateLimited }: { noRecs: number
 
 export function exchangeFlags(x: ExchangeLog) {
   return {
-    noRecs: x.status === "ok" && cardsOf(x).length === 0 ? 1 : 0,
+    noRecs: isNoRec(x) ? 1 : 0,
     errors: x.status === "error" ? 1 : 0,
     dropped: x.droppedIds.length,
     rateLimited: x.status === "rate_limited" ? 1 : 0,

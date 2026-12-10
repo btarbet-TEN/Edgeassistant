@@ -2,7 +2,9 @@ import { randomUUID } from "node:crypto";
 import { FRIENDLY_ERROR, runChat, type ChatEvent } from "@/lib/chat";
 import { CONVERSATION_ID, hashVisitor, newExchangeId, recordExchange, type ExchangeLog } from "@/lib/chat-log";
 import { costOf } from "@/lib/pricing";
-import { checkRateLimit, RATE_LIMIT_MESSAGE, visitorKey } from "@/lib/rate-limit";
+import { checkRateLimit, RATE_LIMIT_MESSAGE, reserveModelTurn, visitorKey } from "@/lib/rate-limit";
+import { SUPPORT_EMAIL } from "@/lib/config";
+import { supportReply } from "@/lib/support";
 import { isSameOrigin, parseHistory } from "@/lib/request";
 
 export const runtime = "nodejs";
@@ -25,6 +27,8 @@ export async function POST(request: Request) {
 
   const ip = visitorKey(request.headers);
   const rawConversationId = (body as { conversationId?: unknown }).conversationId;
+  const question = String(history.messages.at(-1)?.content);
+  const isSupport = Boolean(supportReply(question));
   const log: ExchangeLog = {
     id: newExchangeId(),
     conversationId:
@@ -34,7 +38,8 @@ export async function POST(request: Request) {
     at: Date.now(),
     visitor: hashVisitor(ip),
     status: "ok",
-    question: String(history.messages[history.messages.length - 1].content),
+    question,
+    support: isSupport,
     parts: [],
     searches: [],
     droppedIds: [],
@@ -44,6 +49,9 @@ export async function POST(request: Request) {
     if (!(await checkRateLimit(ip))) {
       await recordExchange({ ...log, status: "rate_limited" });
       return Response.json({ error: RATE_LIMIT_MESSAGE }, { status: 429 });
+    }
+    if (!isSupport && !(await reserveModelTurn())) {
+      return Response.json({ error: `The assistant has reached its current search limit. Please email ${SUPPORT_EMAIL} for help finding a resource.` }, { status: 429 });
     }
   } catch (err) {
     console.error("Rate limit check failed:", err instanceof Error ? err.message : err);

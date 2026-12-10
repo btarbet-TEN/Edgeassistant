@@ -1,5 +1,7 @@
 "use client";
 
+import { SUPPORT_EMAIL } from "@/lib/config";
+import { CERTIFICATE_FORM } from "@/lib/support";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 type Kind = "Resource" | "Workshop";
@@ -17,20 +19,19 @@ const STORAGE_KEY = "edge-assistant-chat-v1";
 const CONVERSATION_KEY = "edge-assistant-conversation-id";
 const MAX_CHARS = 1000;
 const HISTORY_SENT = 10;
-const SUPPORT_EMAIL = "hello@thatmusicteacher.com";
-const GREETING =
-  "Hi! I'm here to help you find the perfect Elementary Music EDGE resources, workshops, and lesson planning menus. What are you looking for today?";
-const STARTERS = [
-  "This month's lesson planning menu",
-  "Classroom management help",
-  "Starting ukulele or recorders",
-  "Sub plans",
+const GREETING = [
+  "Can I help you find something?",
+  "I’m here to help you find the perfect Elementary Music EDGE® resources, workshops, and materials to solve your teaching challenges, elevate your lessons, and save you valuable time.",
+  "How can I assist you today?",
 ];
 const NETWORK_ERROR = `Sorry, I couldn't reach the assistant. Please check your connection and try again, or email ${SUPPORT_EMAIL} if it keeps happening.`;
 
 type FrameState = "checking" | "ok" | "blocked";
 
-export default function Chat({ allowedParentOrigins }: { allowedParentOrigins: string[] }) {
+export default function Chat({ allowedParentOrigins, widget }: { allowedParentOrigins: string[]; widget: boolean }) {
+  const suffix = widget ? "-widget" : "";
+  const storageKey = STORAGE_KEY + suffix;
+  const conversationKey = CONVERSATION_KEY + suffix;
   const [frame, setFrame] = useState<FrameState>("checking");
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
@@ -39,8 +40,16 @@ export default function Chat({ allowedParentOrigins }: { allowedParentOrigins: s
   const [showJump, setShowJump] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (frame !== "ok" || !widget) return;
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") window.parent.postMessage("edge-assistant:close", "*");
+    };
+    window.addEventListener("keydown", onEscape);
+    return () => window.removeEventListener("keydown", onEscape);
+  }, [frame, widget]);
+
   const stickToBottom = useRef(true);
-  const abortRef = useRef<AbortController | null>(null);
   // Anonymous ID that groups this conversation's messages in the admin log.
   const conversationId = useRef("");
 
@@ -62,9 +71,9 @@ export default function Chat({ allowedParentOrigins }: { allowedParentOrigins: s
   }, [allowedParentOrigins]);
 
   useEffect(() => {
-    conversationId.current = readConversationId();
+    conversationId.current = readConversationId(conversationKey);
     try {
-      const saved = sessionStorage.getItem(STORAGE_KEY);
+      const saved = sessionStorage.getItem(storageKey);
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed)) setMessages(parsed.filter(isMessage));
@@ -72,17 +81,17 @@ export default function Chat({ allowedParentOrigins }: { allowedParentOrigins: s
     } catch {
       // storage unavailable or corrupt: start fresh
     }
-  }, []);
+  }, [conversationKey, storageKey]);
 
   useEffect(() => {
     if (busy) return;
     try {
-      if (messages.length) sessionStorage.setItem(STORAGE_KEY, JSON.stringify(messages));
-      else sessionStorage.removeItem(STORAGE_KEY);
+      if (messages.length) sessionStorage.setItem(storageKey, JSON.stringify(messages));
+      else sessionStorage.removeItem(storageKey);
     } catch {
       // ignore
     }
-  }, [messages, busy]);
+  }, [messages, busy, storageKey]);
 
   const scrollToBottom = useCallback((smooth: boolean) => {
     const el = scrollRef.current;
@@ -113,8 +122,6 @@ export default function Chat({ allowedParentOrigins }: { allowedParentOrigins: s
     setWaiting(true);
     stickToBottom.current = true;
 
-    const controller = new AbortController();
-    abortRef.current = controller;
     const update = (fn: (parts: Part[]) => Part[], error = false) =>
       setMessages((current) => {
         const copy = current.slice();
@@ -132,7 +139,6 @@ export default function Chat({ allowedParentOrigins }: { allowedParentOrigins: s
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ messages: toApiHistory(next), conversationId: conversationId.current }),
-        signal: controller.signal,
       });
       if (!res.ok || !res.body) {
         const body = await res.json().catch(() => null);
@@ -160,7 +166,6 @@ export default function Chat({ allowedParentOrigins }: { allowedParentOrigins: s
     } catch (err) {
       if ((err as Error)?.name !== "AbortError") fail(NETWORK_ERROR);
     } finally {
-      abortRef.current = null;
       setWaiting(false);
       setBusy(false);
       setMessages((current) => {
@@ -171,20 +176,6 @@ export default function Chat({ allowedParentOrigins }: { allowedParentOrigins: s
         return current;
       });
     }
-  };
-
-  const newChat = () => {
-    abortRef.current?.abort();
-    setMessages([]);
-    setInput("");
-    setShowJump(false);
-    conversationId.current = startConversation();
-    try {
-      sessionStorage.removeItem(STORAGE_KEY);
-    } catch {
-      // ignore
-    }
-    inputRef.current?.focus();
   };
 
   const onSubmit = (e: React.FormEvent) => {
@@ -211,7 +202,7 @@ export default function Chat({ allowedParentOrigins }: { allowedParentOrigins: s
     return (
       <main className="blocked">
         <img src="/avatar-placeholder.svg" alt="" width={56} height={56} />
-        <h1>Elementary Music EDGE Assistant</h1>
+        <h1>Elementary Music EDGE® Assistant</h1>
         <p>Please open the assistant from the Elementary Music EDGE member area.</p>
       </main>
     );
@@ -222,28 +213,18 @@ export default function Chat({ allowedParentOrigins }: { allowedParentOrigins: s
 
   return (
     <div className="shell">
-      <header className="header">
+      <header className={widget ? "header widget-header" : "header"}>
         <Avatar />
-        <h1 className="brand">Elementary Music EDGE Assistant</h1>
-        <button type="button" className="new-chat" onClick={newChat}>
-          New chat
-        </button>
+        <h1 className="brand">Elementary Music EDGE® Assistant</h1>
       </header>
 
       <div className="scroll" ref={scrollRef} onScroll={onScroll}>
         <div className="log" role="log" aria-live="polite" aria-relevant="additions">
           <div className="msg assistant">
-            <p className="text">{GREETING}</p>
+            {GREETING.map((paragraph) => (
+              <p className="text" key={paragraph}>{paragraph}</p>
+            ))}
           </div>
-          {messages.length === 0 && (
-            <div className="chips" aria-label="Suggested questions">
-              {STARTERS.map((s) => (
-                <button key={s} type="button" className="chip" onClick={() => void send(s)}>
-                  {s}
-                </button>
-              ))}
-            </div>
-          )}
           {messages.map((m, i) =>
             m.role === "user" ? (
               <div key={i} className="msg user">
@@ -282,38 +263,35 @@ export default function Chat({ allowedParentOrigins }: { allowedParentOrigins: s
         <label htmlFor="message" className="sr-only">
           Ask about Elementary Music EDGE resources
         </label>
-        <textarea
-          id="message"
-          ref={inputRef}
-          rows={1}
-          value={input}
-          placeholder="Type your question…"
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={onKeyDown}
-          aria-describedby={input.length > MAX_CHARS - 200 ? "char-count" : undefined}
-        />
-        <button type="submit" className="send" disabled={busy || !input.trim() || tooLong}>
-          Send
-        </button>
+        <div className="composer-field">
+          <textarea
+            id="message"
+            ref={inputRef}
+            rows={1}
+            value={input}
+            placeholder="Type your question…"
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={onKeyDown}
+            aria-describedby={input.length > MAX_CHARS - 200 ? "char-count" : undefined}
+          />
+          <button type="submit" className="send" aria-label="Send" disabled={busy || !input.trim() || tooLong}>
+            <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
+              <path d="M3 2.5a.5.5 0 0 1 .72-.45l18 9.5a.5.5 0 0 1 0 .9l-18 9.5a.5.5 0 0 1-.72-.55l1.8-7.35L12 12l-7.2-2.05L3 2.6z" />
+            </svg>
+          </button>
+        </div>
         {input.length > MAX_CHARS - 200 && (
           <p id="char-count" className={`count${tooLong ? " over" : ""}`}>
             {input.length}/{MAX_CHARS}
           </p>
         )}
       </form>
-
-      <footer className="footer">
-        <p>
-          Need help with your account? Email <a href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>
-        </p>
-        <p className="notice">Chats are saved to help us improve the assistant.</p>
-      </footer>
     </div>
   );
 }
 
 function Avatar() {
-  const [src, setSrc] = useState("/avatar.jpg");
+  const [src, setSrc] = useState("/avatar.png");
   return (
     <img
       className="avatar"
@@ -355,7 +333,8 @@ function ResourceCard({ part }: { part: Extract<Part, { type: "card" }> }) {
           <RichText text={part.desc.trim()} />
         </p>
       )}
-      <a className="card-button" href={part.url} target="_blank" rel="noopener noreferrer">
+      <a className="card-button" href={part.url} target="_blank" rel="noopener noreferrer"
+        onClick={() => navigator.sendBeacon("/api/resource-click")}>
         {workshop ? "Watch workshop" : "Open resource"}
         <span className="sr-only"> (opens in a new tab)</span>
       </a>
@@ -381,9 +360,11 @@ function RichText({ text }: { text: string }) {
 }
 
 function withEmailLinks(text: string) {
-  const pieces = text.split(/((?:mailto:)?hello@thatmusicteacher\.com)/gi);
+  const pieces = text.split(/((?:mailto:)?hello@tarbeteducationnetwork\.com|https:\/\/forms\.gle\/XMd1sjcM2ebT5GbQ7)/gi);
   return pieces.map((piece, i) =>
-    i % 2 === 1 ? (
+    piece === CERTIFICATE_FORM ? (
+      <a key={i} href={CERTIFICATE_FORM} target="_blank" rel="noopener noreferrer">Open certificate request form</a>
+    ) : i % 2 === 1 ? (
       <a key={i} href={`mailto:${SUPPORT_EMAIL}`}>
         {SUPPORT_EMAIL}
       </a>
@@ -443,24 +424,24 @@ function randomId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
-function startConversation(): string {
+function startConversation(conversationKey: string): string {
   const id = randomId();
   try {
-    sessionStorage.setItem(CONVERSATION_KEY, id);
+    sessionStorage.setItem(conversationKey, id);
   } catch {
     // ignore
   }
   return id;
 }
 
-function readConversationId(): string {
+function readConversationId(conversationKey: string): string {
   try {
-    const saved = sessionStorage.getItem(CONVERSATION_KEY);
+    const saved = sessionStorage.getItem(conversationKey);
     if (saved && /^[A-Za-z0-9-]{8,64}$/.test(saved)) return saved;
   } catch {
     // ignore
   }
-  return startConversation();
+  return startConversation(conversationKey);
 }
 
 function isMessage(value: unknown): value is Message {

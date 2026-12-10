@@ -1,64 +1,14 @@
-import { Ratelimit } from "@upstash/ratelimit";
-import { getRedis } from "./redis";
+import { hashVisitor } from "./chat-log";
+import { isReviewPreview } from "./config";
+import { databaseScope, getDatabase } from "./database";
 
-export const HOURLY_LIMIT = 30;
+const HOURLY_LIMIT = isReviewPreview() ? 50 : 30;
 export const DAILY_LIMIT = 100;
 
 export const RATE_LIMIT_MESSAGE =
-  "You've sent a lot of messages! To keep the assistant available for every member, there's a limit of 30 messages an hour and 100 a day. Please check back a little later.";
+  `You've sent a lot of messages! To keep the assistant available for every member, there's a limit of ${HOURLY_LIMIT} messages an hour and ${DAILY_LIMIT} a day. Please check back a little later.`;
 
-interface Limiter {
-  limit(key: string): Promise<{ success: boolean }>;
-}
-
-let limiters: { hourly: Limiter; daily: Limiter } | null = null;
-
-function getLimiters() {
-  if (limiters) return limiters;
-  const redis = getRedis();
-  if (redis) {
-    limiters = {
-      hourly: new Ratelimit({ redis, prefix: "edge:rl:h", limiter: Ratelimit.slidingWindow(HOURLY_LIMIT, "1 h") }),
-      daily: new Ratelimit({ redis, prefix: "edge:rl:d", limiter: Ratelimit.slidingWindow(DAILY_LIMIT, "1 d") }),
-    };
-  } else {
-    // Without Redis each server instance counts on its own, which is fine for
-    // local development but much weaker in production.
-    console.error("Rate limiting is using in-memory counters: connect Upstash Redis for production.");
-    limiters = {
-      hourly: new MemoryLimiter(HOURLY_LIMIT, 60 * 60 * 1000),
-      daily: new MemoryLimiter(DAILY_LIMIT, 24 * 60 * 60 * 1000),
-    };
-  }
-  return limiters;
-}
-
-export async function checkRateLimit(visitor: string): Promise<boolean> {
-  const { hourly, daily } = getLimiters();
-  const [h, d] = await Promise.all([hourly.limit(visitor), daily.limit(visitor)]);
-  return h.success && d.success;
-}
-
-let loginLimiter: Limiter | null = null;
-
-// Admin sign-in attempts: 10 an hour per IP address.
-export async function checkLoginLimit(visitor: string): Promise<boolean> {
-  if (!loginLimiter) {
-    const redis = getRedis();
-    loginLimiter = redis
-      ? new Ratelimit({ redis, prefix: "edge:rl:login", limiter: Ratelimit.slidingWindow(10, "1 h") })
-      : new MemoryLimiter(10, 60 * 60 * 1000);
-  }
-  return (await loginLimiter.limit(visitor)).success;
-}
-
-// The first X-Forwarded-For entry is the client address on Vercel.
-export function visitorKey(headers: Headers): string {
-  const forwarded = headers.get("x-forwarded-for")?.split(",")[0]?.trim();
-  return forwarded || headers.get("x-real-ip")?.trim() || "unknown";
-}
-
-class MemoryLimiter implements Limiter {
+class MemoryLimiter {
   private hits = new Map<string, number[]>();
 
   constructor(
@@ -74,4 +24,75 @@ class MemoryLimiter implements Limiter {
     this.hits.set(key, recent);
     return { success };
   }
+}
+
+const hourly = new MemoryLimiter(HOURLY_LIMIT, 60 * 60 * 1000);
+const daily = new MemoryLimiter(DAILY_LIMIT, 24 * 60 * 60 * 1000);
+const login = new MemoryLimiter(10, 60 * 60 * 1000);
+
+function requireLocalMode() {
+  if (process.env.VERCEL === "1" && !isReviewPreview()) throw new Error("Supabase is required for shared rate limits.");
+}
+
+async function claimWindow(sql: NonNullable<ReturnType<typeof getDatabase>>, key: string, count: number, seconds: number) {
+  const [row] = await sql<{ allowed: boolean }[]>`
+    select edge_assistant.claim_rate_limit(${databaseScope()}, ${key}, ${count}, ${seconds}) as allowed
+  `;
+  return row?.allowed === true;
+}
+
+export async function checkRateLimit(visitor: string): Promise<boolean> {
+  const sql = getDatabase();
+  const kind = visitor.startsWith("click:") ? "click" : "chat";
+  const key = kind + ":" + hashVisitor(visitor);
+  if (sql) {
+    const [h, d] = await Promise.all([
+      claimWindow(sql, "hour:" + key, HOURLY_LIMIT, 3600),
+      claimWindow(sql, "day:" + key, DAILY_LIMIT, 86400),
+    ]);
+    return h && d;
+  }
+  requireLocalMode();
+  const [h, d] = await Promise.all([hourly.limit(key), daily.limit(key)]);
+  return h.success && d.success;
+}
+
+export async function checkLoginLimit(visitor: string): Promise<boolean> {
+  const key = "login:" + hashVisitor(visitor);
+  const sql = getDatabase();
+  if (sql) return claimWindow(sql, key, 10, 3600);
+  requireLocalMode();
+  return (await login.limit(key)).success;
+}
+
+// The first X-Forwarded-For entry is the client address on Vercel.
+export function visitorKey(headers: Headers): string {
+  const forwarded = headers.get("x-forwarded-for")?.split(",")[0]?.trim();
+  return forwarded || headers.get("x-real-ip")?.trim() || "unknown";
+}
+
+const utcMonth = () => new Date().toISOString().slice(0, 7);
+let localBudget = { month: "", used: 0 };
+
+export async function reserveModelTurn(): Promise<boolean> {
+  const month = utcMonth();
+  const ceiling = Number(process.env.AI_MONTHLY_TURN_LIMIT ?? 6000);
+  if (!Number.isSafeInteger(ceiling) || ceiling < 0) throw new Error("Invalid AI_MONTHLY_TURN_LIMIT.");
+  if (!ceiling) return false;
+  const sql = getDatabase();
+  if (sql) {
+    const rows = await sql`
+      insert into edge_assistant.model_budgets (scope, month, used)
+      values (${databaseScope()}, ${month}, 1)
+      on conflict (scope, month) do update set used = model_budgets.used + 1
+      where model_budgets.used < ${ceiling}
+      returning used
+    `;
+    return rows.length > 0;
+  }
+  requireLocalMode();
+  if (localBudget.month !== month) localBudget = { month, used: 0 };
+  if (localBudget.used >= ceiling) return false;
+  localBudget.used++;
+  return true;
 }

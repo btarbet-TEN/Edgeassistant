@@ -43,28 +43,30 @@ export default async function AdminPage({
     <main className="admin-main">
       <AdminHeader />
 
+      <form method="get" action="/admin/export" className="export-form" aria-label="Export chats">
+        <label htmlFor="export-days">Export date range</label>
+        <select id="export-days" name="days" defaultValue="30">
+          <option value="30">Last 30 days</option>
+          <option value="90">Last 90 days</option>
+          <option value="365">Last 365 days</option>
+        </select>
+        <button className="btn primary" type="submit">Export chats (CSV)</button>
+      </form>
+
       <section aria-labelledby="overview">
         <h2 id="overview">Overview</h2>
         <div className="tiles">
           <Tile label="Messages, last 7 days" value={sum(days.slice(0, 7), "messages").toLocaleString()} />
           <Tile label="Messages, last 30 days" value={sum(days, "messages").toLocaleString()} />
           <Tile label="Conversations, last 30 days" value={sum(days, "conversations").toLocaleString()} />
-          <Tile label="Claude cost, last 30 days" value={formatCost(sum(days, "costUsd"))} />
+          <Tile label="AI cost, last 30 days" value={formatCost(sum(days, "costUsd"))} />
           <Tile
             label="No recommendation, last 30 days"
             value={percent(sum(days, "noRecs"), sum(days, "messages"))}
             hint="Often a catalog gap worth reviewing"
           />
         </div>
-        <p className="muted small">
-          Dates are Eastern time. Export:{" "}
-          {[30, 90, 365].map((d, i) => (
-            <span key={d}>
-              {i > 0 && " · "}
-              <a href={`/admin/export?days=${d}`}>last {d} days (CSV)</a>
-            </span>
-          ))}
-        </p>
+        <p className="muted small">Dates are Eastern time.</p>
       </section>
 
       <div className="two-col">
@@ -80,6 +82,7 @@ export default async function AdminPage({
                   <th scope="col" className="num">No rec.</th>
                   <th scope="col" className="num">Errors</th>
                   <th scope="col" className="num">Rate limited</th>
+                  <th scope="col" className="num">Resource clicks</th>
                   <th scope="col" className="num">Cost</th>
                 </tr>
               </thead>
@@ -92,6 +95,7 @@ export default async function AdminPage({
                     <td className="num">{d.noRecs}</td>
                     <td className="num">{d.errors}</td>
                     <td className="num">{d.rateLimited}</td>
+                    <td className="num">{d.clicks}</td>
                     <td className="num">{formatCost(d.costUsd)}</td>
                   </tr>
                 ))}

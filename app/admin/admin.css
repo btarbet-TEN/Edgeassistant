@@ -476,3 +476,20 @@
 .note code {
   font-size: 13px;
 }
+
+.export-form {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-block: 16px;
+}
+
+.export-form select {
+  font: inherit;
+  padding: 8px 10px;
+  border: 1px solid #c6ccce;
+  border-radius: 6px;
+  background: white;
+  color: inherit;
+}

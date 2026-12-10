@@ -1,20 +1,14 @@
 import { createHmac, randomUUID } from "node:crypto";
-import type { Redis } from "@upstash/redis";
-import { getRedis } from "./redis";
+import { databaseScope, getDatabase, type DatabaseJson } from "./database";
 
 /**
  * Admin chat log. Every member message is saved as one "exchange": the
  * question, the reply exactly as the member saw it (text and cards), any
  * transcript searches, dropped record IDs, token usage and cost. Exchanges
  * are grouped by an anonymous per-conversation ID, and visitors are a
- * one-way hash of the IP address; raw IPs are never stored. Everything
- * expires after a year.
+ * one-way hash of the IP address; raw IPs are never stored.
  */
 
-export const RETENTION_DAYS = 365;
-const RETENTION_SECONDS = RETENTION_DAYS * 24 * 60 * 60;
-const STATS_TTL_SECONDS = (RETENTION_DAYS + 35) * 24 * 60 * 60;
-const P = "edge:log";
 const TIME_ZONE = "America/New_York";
 
 export type LoggedPart =
@@ -28,6 +22,7 @@ export interface ExchangeLog {
   visitor: string;
   status: "ok" | "error" | "rate_limited";
   question: string;
+  support?: boolean;
   parts: LoggedPart[];
   searches: { query: string; ids: string[] }[];
   droppedIds: string[];
@@ -59,9 +54,21 @@ export interface DayStats {
   noRecs: number;
   errors: number;
   rateLimited: number;
+  clicks: number;
 }
 
+export const REVIEW_FLAGS = {
+  frustration: "Frustration",
+  repeated: "Repeated follow-ups",
+  unresolved: "Unresolved",
+} as const;
+export type ReviewFlag = keyof typeof REVIEW_FLAGS;
+
 export interface LogStore {
+  recordResourceClick(): Promise<void>;
+  deleteConversation(id: string): Promise<void>;
+  getReviewFlags(id: string): Promise<ReviewFlag[]>;
+  setReviewFlags(id: string, flags: ReviewFlag[]): Promise<void>;
   save(x: ExchangeLog): Promise<void>;
   listConversations(offset: number, limit: number): Promise<{ total: number; items: ConversationSummary[] }>;
   getConversation(id: string): Promise<ExchangeLog[]>;
@@ -78,7 +85,7 @@ export function newExchangeId(): string {
 }
 
 export function hashVisitor(ip: string): string {
-  const salt = process.env.LOG_SALT || process.env.ADMIN_PASSWORD || "edge-assistant";
+  const salt = process.env.LOG_SALT || process.env.ADMIN_GOOGLE_CLIENT_SECRET || "edge-assistant";
   return createHmac("sha256", salt).update(ip).digest("hex").slice(0, 12);
 }
 
@@ -104,7 +111,7 @@ export function cardsOf(x: ExchangeLog) {
 }
 
 export function isNoRec(x: ExchangeLog): boolean {
-  return x.status === "ok" && cardsOf(x).length === 0;
+  return x.status === "ok" && !x.support && cardsOf(x).length === 0;
 }
 
 // Kept on globalThis because Next.js bundles each route separately; the
@@ -113,8 +120,8 @@ const shared = globalThis as typeof globalThis & { __edgeLogStore?: LogStore };
 
 export function getLogStore(): LogStore {
   if (!shared.__edgeLogStore) {
-    const redis = getRedis();
-    shared.__edgeLogStore = redis ? new RedisLogStore(redis) : new MemoryLogStore();
+    const sql = getDatabase();
+    shared.__edgeLogStore = sql ? new PostgresLogStore(sql) : new MemoryLogStore();
   }
   return shared.__edgeLogStore;
 }
@@ -128,159 +135,210 @@ export async function recordExchange(x: ExchangeLog): Promise<void> {
   }
 }
 
-const num = (v: unknown) => (Number.isFinite(Number(v)) ? Number(v) : 0);
-const MICRO = 1_000_000;
-
-class RedisLogStore implements LogStore {
-  constructor(private readonly redis: Redis) {}
+class PostgresLogStore implements LogStore {
+  constructor(private readonly sql: NonNullable<ReturnType<typeof getDatabase>>) {}
 
   async save(x: ExchangeLog) {
-    const day = dayKey(new Date(x.at));
-    const conv = `${P}:c:${x.conversationId}`;
-    const cards = cardsOf(x);
-    const cost = Number.isFinite(x.costUsd) ? Math.round((x.costUsd ?? 0) * MICRO) : 0;
-    const cutoff = x.at - RETENTION_SECONDS * 1000;
+    const scope = databaseScope();
+    const occurredAt = new Date(x.at);
+    const day = dayKey(occurredAt);
+    const cost = Number.isFinite(x.costUsd) ? x.costUsd ?? 0 : 0;
+    await this.sql.begin(async (sql) => {
+      await sql`
+        insert into edge_assistant.conversations (scope, id)
+        values (${scope}, ${x.conversationId}) on conflict do nothing
+      `;
+      const [conversation] = await sql<{ deleted: boolean; first_at: Date | null }[]>`
+        select deleted, first_at from edge_assistant.conversations
+        where scope = ${scope} and id = ${x.conversationId} for update
+      `;
+      if (conversation.deleted) return;
+      const inserted = await sql`
+        insert into edge_assistant.exchanges (scope, id, conversation_id, occurred_at, body, no_recommendation)
+        values (${scope}, ${x.id}, ${x.conversationId}, ${occurredAt}, ${sql.json(x as unknown as DatabaseJson)}, ${isNoRec(x)})
+        on conflict do nothing returning id
+      `;
+      if (!inserted.length) return;
 
-    // HSETNX tells us whether this is the conversation's first message.
-    const isNew = (await this.redis.hsetnx(conv, "firstAt", x.at)) === 1;
-
-    const p = this.redis.pipeline();
-    p.set(`${P}:x:${x.id}`, x, { ex: RETENTION_SECONDS });
-    if (isNew) {
-      p.hset(conv, { visitor: x.visitor, firstQuestion: x.question.slice(0, 300) });
-      p.hincrby(`${P}:day:${day}`, "conversations", 1);
-    }
-    p.hset(conv, { lastAt: x.at });
-    p.hincrby(conv, "messages", 1);
-    p.hincrby(conv, "costMicro", cost);
-    if (isNoRec(x)) p.hincrby(conv, "noRecs", 1);
-    if (x.status === "error") p.hincrby(conv, "errors", 1);
-    if (x.status === "rate_limited") p.hincrby(conv, "rateLimited", 1);
-    if (x.droppedIds.length) p.hincrby(conv, "dropped", x.droppedIds.length);
-    p.expire(conv, RETENTION_SECONDS);
-    p.zadd(`${conv}:x`, { score: x.at, member: x.id });
-    p.expire(`${conv}:x`, RETENTION_SECONDS);
-    p.zadd(`${P}:convs`, { score: x.at, member: x.conversationId });
-    p.zremrangebyscore(`${P}:convs`, 0, cutoff);
-    p.zadd(`${P}:xs`, { score: x.at, member: x.id });
-    p.zremrangebyscore(`${P}:xs`, 0, cutoff);
-
-    const dayStats = `${P}:day:${day}`;
-    p.hincrby(dayStats, x.status === "rate_limited" ? "rateLimited" : "messages", 1);
-    p.hincrby(dayStats, "costMicro", cost);
-    if (isNoRec(x)) p.hincrby(dayStats, "noRecs", 1);
-    if (x.status === "error") p.hincrby(dayStats, "errors", 1);
-    p.expire(dayStats, STATS_TTL_SECONDS);
-
-    if (cards.length) {
-      const items = `${P}:items:${monthKey(new Date(x.at))}`;
-      for (const c of cards) {
-        p.hincrby(items, c.id, 1);
-        p.hset(`${P}:titles`, { [c.id]: c.title });
+      await sql`
+        update edge_assistant.conversations
+        set first_at = least(first_at, ${occurredAt}), last_at = greatest(last_at, ${occurredAt})
+        where scope = ${scope} and id = ${x.conversationId}
+      `;
+      const previousDay = conversation.first_at ? dayKey(new Date(conversation.first_at)) : null;
+      const earlierDay = previousDay !== null && day < previousDay;
+      if (earlierDay) {
+        await sql`
+          update edge_assistant.daily_stats set conversations = conversations - 1
+          where scope = ${scope} and day = ${previousDay}
+        `;
       }
-      p.expire(items, STATS_TTL_SECONDS);
-    }
-    await p.exec();
+      await sql`
+        insert into edge_assistant.daily_stats (scope, day, messages, conversations, cost_usd, no_recs, errors, rate_limited)
+        values (${scope}, ${day}, ${Number(x.status !== "rate_limited")}, ${Number(!previousDay || earlierDay)},
+          ${cost}, ${Number(isNoRec(x))}, ${Number(x.status === "error")}, ${Number(x.status === "rate_limited")})
+        on conflict (scope, day) do update set
+          messages = daily_stats.messages + excluded.messages,
+          conversations = daily_stats.conversations + excluded.conversations,
+          cost_usd = daily_stats.cost_usd + excluded.cost_usd,
+          no_recs = daily_stats.no_recs + excluded.no_recs,
+          errors = daily_stats.errors + excluded.errors,
+          rate_limited = daily_stats.rate_limited + excluded.rate_limited
+      `;
+      for (const card of cardsOf(x).sort((a, b) => a.id.localeCompare(b.id))) {
+        await sql`
+          insert into edge_assistant.resource_stats (scope, month, id, title, count)
+          values (${scope}, ${day.slice(0, 7)}, ${card.id}, ${card.title}, 1)
+          on conflict (scope, month, id) do update set count = resource_stats.count + 1, title = excluded.title
+        `;
+      }
+    });
+  }
+
+  async recordResourceClick() {
+    await this.sql`
+      insert into edge_assistant.daily_stats (scope, day, clicks)
+      values (${databaseScope()}, ${dayKey(new Date())}, 1)
+      on conflict (scope, day) do update set clicks = daily_stats.clicks + 1
+    `;
+  }
+
+  async deleteConversation(id: string) {
+    const scope = databaseScope();
+    await this.sql.begin(async (sql) => {
+      // A tombstone also prevents a model reply that finishes late from restoring a deleted conversation.
+      await sql`
+        insert into edge_assistant.conversations (scope, id, deleted) values (${scope}, ${id}, true)
+        on conflict (scope, id) do update set deleted = true, flags = '{}', first_at = null, last_at = null
+      `;
+      await sql`delete from edge_assistant.exchanges where scope = ${scope} and conversation_id = ${id}`;
+    });
+  }
+
+  async getReviewFlags(id: string) {
+    const [row] = await this.sql<{ flags: ReviewFlag[] }[]>`
+      select flags from edge_assistant.conversations where scope = ${databaseScope()} and id = ${id} and not deleted
+    `;
+    return row?.flags ?? [];
+  }
+
+  async setReviewFlags(id: string, flags: ReviewFlag[]) {
+    await this.sql`
+      update edge_assistant.conversations set flags = ${flags}
+      where scope = ${databaseScope()} and id = ${id} and not deleted
+    `;
   }
 
   async listConversations(offset: number, limit: number) {
-    const [total, ids] = await Promise.all([
-      this.redis.zcard(`${P}:convs`),
-      this.redis.zrange<string[]>(`${P}:convs`, offset, offset + limit - 1, { rev: true }),
+    const scope = databaseScope();
+    const [counts, items] = await Promise.all([
+      this.sql<{ total: number }[]>`select count(*)::int as total from edge_assistant.conversations where scope = ${scope} and not deleted`,
+      this.sql<ConversationSummary[]>`
+        select c.id, (extract(epoch from c.first_at) * 1000)::float8 as "firstAt",
+          (extract(epoch from c.last_at) * 1000)::float8 as "lastAt",
+          first_turn.body->>'visitor' as visitor, left(first_turn.body->>'question', 300) as "firstQuestion",
+          totals.*
+        from (
+          select * from edge_assistant.conversations where scope = ${scope} and not deleted
+          order by last_at desc, id limit ${limit} offset ${offset}
+        ) c
+        cross join lateral (
+          select body from edge_assistant.exchanges where scope = c.scope and conversation_id = c.id
+          order by occurred_at, id limit 1
+        ) first_turn
+        cross join lateral (
+          select count(*)::int as messages,
+            coalesce(sum((body->>'costUsd')::float8), 0) as "costUsd",
+            count(*) filter (where no_recommendation)::int as "noRecs",
+            count(*) filter (where body->>'status' = 'error')::int as errors,
+            count(*) filter (where body->>'status' = 'rate_limited')::int as "rateLimited",
+            coalesce(sum(jsonb_array_length(body->'droppedIds')), 0)::int as dropped
+          from edge_assistant.exchanges where scope = c.scope and conversation_id = c.id
+        ) totals
+        order by c.last_at desc, c.id
+      `,
     ]);
-    if (!ids.length) return { total, items: [] };
-    const p = this.redis.pipeline();
-    for (const id of ids) p.hgetall(`${P}:c:${id}`);
-    const rows = (await p.exec()) as (Record<string, unknown> | null)[];
-    const items = ids.flatMap((id, i) => {
-      const r = rows[i];
-      if (!r) return [];
-      return [
-        {
-          id,
-          firstAt: num(r.firstAt),
-          lastAt: num(r.lastAt),
-          visitor: String(r.visitor ?? ""),
-          firstQuestion: String(r.firstQuestion ?? ""),
-          messages: num(r.messages),
-          costUsd: num(r.costMicro) / MICRO,
-          noRecs: num(r.noRecs),
-          errors: num(r.errors),
-          dropped: num(r.dropped),
-          rateLimited: num(r.rateLimited),
-        },
-      ];
-    });
-    return { total, items };
+    return { total: counts[0]?.total ?? 0, items };
   }
 
   async getConversation(id: string) {
-    const ids = await this.redis.zrange<string[]>(`${P}:c:${id}:x`, 0, -1);
-    return this.load(ids);
+    const rows = await this.sql<{ body: ExchangeLog }[]>`
+      select body from edge_assistant.exchanges where scope = ${databaseScope()} and conversation_id = ${id}
+      order by occurred_at, id
+    `;
+    return rows.map(({ body }) => body);
   }
 
   async recentExchanges(limit: number) {
-    const ids = await this.redis.zrange<string[]>(`${P}:xs`, 0, limit - 1, { rev: true });
-    return this.load(ids);
+    const rows = await this.sql<{ body: ExchangeLog }[]>`
+      select body from edge_assistant.exchanges where scope = ${databaseScope()}
+      order by occurred_at desc, id limit ${limit}
+    `;
+    return rows.map(({ body }) => body);
   }
 
   async exchangesSince(since: number, max: number) {
-    const ids = await this.redis.zrange<string[]>(`${P}:xs`, since, "+inf", {
-      byScore: true,
-      offset: 0,
-      count: max,
-    });
-    return this.load(ids);
+    const rows = await this.sql<{ body: ExchangeLog }[]>`
+      select body from edge_assistant.exchanges
+      where scope = ${databaseScope()} and occurred_at >= ${new Date(since)}
+      order by occurred_at, id limit ${max}
+    `;
+    return rows.map(({ body }) => body);
   }
 
   async dailyStats(days: number, now = new Date()) {
     const keys = lastDays(days, now);
-    const p = this.redis.pipeline();
-    for (const d of keys) p.hgetall(`${P}:day:${d}`);
-    const rows = (await p.exec()) as (Record<string, unknown> | null)[];
-    return keys.map((day, i) => {
-      const r = rows[i] ?? {};
-      return {
-        day,
-        messages: num(r.messages),
-        conversations: num(r.conversations),
-        costUsd: num(r.costMicro) / MICRO,
-        noRecs: num(r.noRecs),
-        errors: num(r.errors),
-        rateLimited: num(r.rateLimited),
-      };
+    if (!keys.length) return [];
+    const rows = await this.sql<DayStats[]>`
+      select day::text as day, messages, conversations, cost_usd as "costUsd", no_recs as "noRecs",
+        errors, rate_limited as "rateLimited", clicks
+      from edge_assistant.daily_stats where scope = ${databaseScope()} and day = any(${keys}::date[])
+    `;
+    const byDay = new Map(rows.map((row) => [row.day, row]));
+    return keys.map((day) => byDay.get(day) ?? {
+      day, messages: 0, conversations: 0, costUsd: 0, noRecs: 0, errors: 0, rateLimited: 0, clicks: 0,
     });
   }
 
   async topItems(month: string) {
-    const [counts, titles] = await Promise.all([
-      this.redis.hgetall<Record<string, unknown>>(`${P}:items:${month}`),
-      this.redis.hgetall<Record<string, unknown>>(`${P}:titles`),
-    ]);
-    return Object.entries(counts ?? {})
-      .map(([id, count]) => ({ id, title: String(titles?.[id] ?? id), count: num(count) }))
-      .sort((a, b) => b.count - a.count || a.title.localeCompare(b.title));
-  }
-
-  private async load(ids: string[]): Promise<ExchangeLog[]> {
-    const out: ExchangeLog[] = [];
-    for (let i = 0; i < ids.length; i += 100) {
-      const batch = ids.slice(i, i + 100);
-      const rows = await this.redis.mget<(ExchangeLog | null)[]>(...batch.map((id) => `${P}:x:${id}`));
-      for (const row of rows) if (row) out.push(row);
-    }
-    return out;
+    return this.sql<{ id: string; title: string; count: number }[]>`
+      select id, title, count from edge_assistant.resource_stats
+      where scope = ${databaseScope()} and month = ${month} order by count desc, title
+    `;
   }
 }
 
-/** In-memory store for local development when Redis isn't configured. */
+/** In-memory store for environments without a configured database. */
 export class MemoryLogStore implements LogStore {
   private exchanges: ExchangeLog[] = [];
 
+  private deleted = new Set<string>();
+  private clicks = new Map<string, number>();
+  private reviews = new Map<string, ReviewFlag[]>();
+
   async save(x: ExchangeLog) {
-    const cutoff = x.at - RETENTION_SECONDS * 1000;
-    this.exchanges = this.exchanges.filter((e) => e.at >= cutoff);
-    this.exchanges.push(structuredClone(x));
+    if (!this.deleted.has(x.conversationId) && !this.exchanges.some(({ id }) => id === x.id)) {
+      this.exchanges.push(structuredClone(x));
+    }
+  }
+
+  async recordResourceClick() {
+    const day = dayKey(new Date());
+    this.clicks.set(day, (this.clicks.get(day) ?? 0) + 1);
+  }
+
+  async deleteConversation(id: string) {
+    this.deleted.add(id);
+    this.exchanges = this.exchanges.filter((exchange) => exchange.conversationId !== id);
+    this.reviews.delete(id);
+  }
+
+  async getReviewFlags(id: string) {
+    return this.reviews.get(id) ?? [];
+  }
+
+  async setReviewFlags(id: string, flags: ReviewFlag[]) {
+    if (this.exchanges.some(({ conversationId }) => conversationId === id)) this.reviews.set(id, [...flags]);
   }
 
   async listConversations(offset: number, limit: number) {
@@ -330,6 +388,7 @@ export class MemoryLogStore implements LogStore {
         noRecs: xs.filter(isNoRec).length,
         errors: xs.filter((x) => x.status === "error").length,
         rateLimited: xs.filter((x) => x.status === "rate_limited").length,
+        clicks: this.clicks.get(day) ?? 0,
       };
     });
   }

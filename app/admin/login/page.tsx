@@ -3,31 +3,25 @@ import { adminConfigured, isAdmin } from "@/lib/admin-auth";
 
 export const dynamic = "force-dynamic";
 
+const errors: Record<string, string> = {
+  access: "This Google account doesn’t have admin access. Sign in with an approved account.",
+  signin: "Google sign-in couldn’t be completed. Please try again.",
+  limit: "Too many sign-in attempts. Try again in an hour.",
+};
+
 export default async function LoginPage({ searchParams }: { searchParams: Promise<{ error?: string }> }) {
   if (await isAdmin()) redirect("/admin");
   const { error } = await searchParams;
-  const configured = adminConfigured();
   return (
     <main className="login">
       <h1>Assistant Admin</h1>
-      {!configured ? (
-        <p className="note">
-          Admin is turned off. Add an <code>ADMIN_PASSWORD</code> environment variable in Vercel and redeploy to turn it on.
-        </p>
+      {adminConfigured() ? (
+        <>
+          <a href="/admin/oauth" className="btn primary">Sign in with Google</a>
+          {error && Object.hasOwn(errors, error) && <p className="form-error" role="alert">{errors[error]}</p>}
+        </>
       ) : (
-        <form method="post" action="/admin/session">
-          <input type="hidden" name="action" value="login" />
-          <label htmlFor="password">Password</label>
-          <input id="password" name="password" type="password" autoComplete="current-password" required autoFocus />
-          {error && (
-            <p className="form-error" role="alert">
-              {error === "limit" ? "Too many attempts. Try again in an hour." : "That password didn't work."}
-            </p>
-          )}
-          <button type="submit" className="btn primary">
-            Sign in
-          </button>
-        </form>
+        <p className="note">Google sign-in is pending configuration.</p>
       )}
     </main>
   );

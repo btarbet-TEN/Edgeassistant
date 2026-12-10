@@ -8,7 +8,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type Anthropic from "@anthropic-ai/sdk";
-import { costOf as usageCost, priceFor } from "../lib/pricing";
+import { costOf as usageCost, priceFor, type TokenUsage } from "../lib/pricing";
 import { loadEnvFile } from "./env";
 
 loadEnvFile();
@@ -41,7 +41,7 @@ const QUESTIONS: { q: string; followUp?: string }[] = [
 ];
 
 type Card = { id: string; kind: string; title: string; url: string; desc: string };
-type Turn = { question: string; text: string; cards: Card[]; tools: string[]; errors: string[]; usage: Anthropic.Usage[] };
+type Turn = { question: string; text: string; cards: Card[]; tools: string[]; errors: string[]; usage: TokenUsage[] };
 
 interface AirtableRow {
   id: string;
@@ -55,7 +55,9 @@ async function main() {
   const { runChat } = await import("../lib/chat");
   const { getModel } = await import("../lib/config");
 
-  for (const name of ["ANTHROPIC_API_KEY", "AIRTABLE_TOKEN"]) {
+  const { isGeminiModel } = await import("../lib/gemini");
+  const key = isGeminiModel(getModel()) ? "GEMINI_API_KEY" : "ANTHROPIC_API_KEY";
+  for (const name of [key, "AIRTABLE_TOKEN"]) {
     if (!process.env[name]) throw new Error(`${name} is not set`);
   }
 
@@ -108,7 +110,7 @@ async function main() {
         failures.push(`Q${qi + 1}: raw URL in reply text: ${m}`);
       }
       for (const m of visible.match(/mailto:\S+/gi) ?? []) {
-        if (!/^mailto:hello@thatmusicteacher\.com\b/i.test(m)) failures.push(`Q${qi + 1}: disallowed mailto: ${m}`);
+        if (!/^mailto:hello@tarbeteducationnetwork\.com\b/i.test(m)) failures.push(`Q${qi + 1}: disallowed mailto: ${m}`);
       }
       if (turn.cards.length > 3) failures.push(`Q${qi + 1}: ${turn.cards.length} items recommended (max 3)`);
     }
@@ -116,10 +118,10 @@ async function main() {
 
   // Cost
   const price = priceFor(model);
-  const costOf = (u: Anthropic.Usage) => usageCost(model, u);
+  const costOf = (u: TokenUsage) => usageCost(model, u);
   const perQuestion = conversations.map(({ turns }) => turns.flatMap((t) => t.usage).reduce((n, u) => n + costOf(u), 0));
   const allUsage = conversations.flatMap(({ turns }) => turns.flatMap((t) => t.usage));
-  const sum = (key: keyof Anthropic.Usage) => allUsage.reduce((n, u) => n + (Number(u[key]) || 0), 0);
+  const sum = (key: keyof TokenUsage) => allUsage.reduce((n, u) => n + (Number(u[key]) || 0), 0);
   const total = perQuestion.reduce((a, b) => a + b, 0);
   const messageCount = conversations.reduce((n, c) => n + c.turns.length, 0);
 

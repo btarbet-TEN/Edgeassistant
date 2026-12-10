@@ -1,11 +1,12 @@
 import type { CatalogItem, ItemKind } from "./catalog";
+import { SUPPORT_EMAIL } from "./config";
 
 export type ReplyPart =
   | { type: "text"; text: string }
   | { type: "card"; id: string; kind: ItemKind; title: string; url: string }
   | { type: "desc"; text: string };
 
-const ALLOWED_MAILTO = "mailto:hello@thatmusicteacher.com";
+const ALLOWED_MAILTO = `mailto:${SUPPORT_EMAIL}`;
 const TOKEN_SPLIT = /(\{\{[^{}]{0,40}\}\})/;
 const TOKEN_EXACT = /^\{\{\s*([^{}\s]*)\s*\}\}$/;
 const URL_SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
@@ -26,7 +27,8 @@ const COMMON_TLDS = new Set(
  */
 export class ReplyFilter {
   private buffer = "";
-  private mode: "text" | "desc" = "text";
+  private seen = new Set<string>();
+  private mode: "text" | "desc" | "discard" = "text";
   private descHasText = false;
 
   constructor(
@@ -60,7 +62,13 @@ export class ReplyFilter {
       const token = TOKEN_EXACT.exec(piece);
       if (token) {
         const item = this.lookup(token[1]);
+        if (item && (this.seen.has(item.id) || this.seen.size >= 3)) {
+          this.mode = "discard";
+          this.descHasText = false;
+          continue;
+        }
         if (item) {
+          this.seen.add(item.id);
           out.push({ type: "card", id: item.id, kind: item.kind, title: item.title, url: item.url });
           this.mode = "desc";
           this.descHasText = false;
@@ -87,11 +95,11 @@ export class ReplyFilter {
       }
       const newline = rest.indexOf("\n");
       if (newline < 0) {
-        out.push({ type: "desc", text: rest });
+        if (this.mode === "desc") out.push({ type: "desc", text: rest });
         this.descHasText = true;
         return;
       }
-      out.push({ type: "desc", text: rest.slice(0, newline) });
+      if (this.mode === "desc") out.push({ type: "desc", text: rest.slice(0, newline) });
       this.mode = "text";
       rest = rest.slice(newline);
     }
@@ -113,7 +121,7 @@ export function sanitizeText(text: string): string {
 }
 
 function sanitizeWord(word: string): string {
-  let w = word;
+  let w = word.replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, SUPPORT_EMAIL);
   // Markdown link residue: "text](https://...)" -> "text"
   w = w.replace(/\]\([^)\s]*\)?/g, "");
   if (w.startsWith("[")) w = w.slice(1);
@@ -127,7 +135,7 @@ function sanitizeWord(word: string): string {
   if (!core) return w;
 
   if (/^mailto:/i.test(core)) {
-    return core.toLowerCase() === ALLOWED_MAILTO ? w : lead + trail;
+    return lead + ALLOWED_MAILTO + trail;
   }
   if (URL_SCHEME.test(core) || /^www\./i.test(core)) return lead + trail;
   if (!core.includes("@")) {

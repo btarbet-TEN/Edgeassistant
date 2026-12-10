@@ -5,7 +5,7 @@ import "./globals.css";
 const inter = Inter({ subsets: ["latin"], display: "swap", variable: "--font-inter" });
 
 export const metadata: Metadata = {
-  title: "Elementary Music EDGE Assistant",
+  title: "Elementary Music EDGE® Assistant",
   description: "Find Elementary Music EDGE resources, workshops, and lesson planning menus.",
   robots: { index: false, follow: false },
 };

@@ -29,12 +29,15 @@ export const DEFAULT_MODEL = "claude-haiku-4-5";
 export const MAX_USER_MESSAGE_CHARS = 1000;
 export const MAX_REPLY_TOKENS = 800;
 export const HISTORY_MESSAGES = 10;
-export const MAX_TOOL_ROUNDS = 3;
 
-export const SUPPORT_EMAIL = "hello@thatmusicteacher.com";
+export const SUPPORT_EMAIL = "hello@tarbeteducationnetwork.com";
 
 export function getModel(): string {
   return process.env.MODEL?.trim() || DEFAULT_MODEL;
+}
+
+export function isReviewPreview(): boolean {
+  return process.env.VERCEL_ENV === "preview" && process.env.EDGE_AI_REVIEW === "1";
 }
 
 // Parses ALLOWED_PARENT_ORIGINS into a clean list of origins. Anything that
@@ -42,6 +45,10 @@ export function getModel(): string {
 export function getAllowedParentOrigins(): string[] {
   const raw = process.env.ALLOWED_PARENT_ORIGINS ?? "";
   const origins: string[] = [];
+  const reviewHost = process.env.VERCEL_URL;
+  if (isReviewPreview() && reviewHost && /^[a-z0-9-]+\.vercel\.app$/.test(reviewHost)) {
+    origins.push(`https://${reviewHost}`);
+  }
   for (const part of raw.split(",")) {
     const value = part.trim();
     if (!value) continue;

@@ -9,13 +9,15 @@
     "lint": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts",
     "test:questions": "tsx scripts/run-questions.ts",
-    "screenshots": "tsx scripts/screenshots.ts"
+    "screenshots": "tsx scripts/screenshots.ts",
+    "test:links": "tsx scripts/check-catalog-links.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.131.0",
-    "@upstash/ratelimit": "^2.2.0",
-    "@upstash/redis": "^1.39.0",
+    "@vercel/functions": "^3.12.3",
+    "google-auth-library": "^11.4.0",
     "next": "^16.3.8",
+    "postgres": "4.3.0",
     "react": "^19.3.0",
     "react-dom": "^19.3.0"
   },

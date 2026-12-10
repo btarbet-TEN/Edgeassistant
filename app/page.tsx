@@ -3,6 +3,7 @@ import Chat from "./Chat";
 
 export const dynamic = "force-dynamic";
 
-export default function Page() {
-  return <Chat allowedParentOrigins={getAllowedParentOrigins()} />;
+export default async function Page({ searchParams }: { searchParams: Promise<{ placement?: string }> }) {
+  const { placement } = await searchParams;
+  return <Chat allowedParentOrigins={getAllowedParentOrigins()} widget={placement === "widget"} />;
 }

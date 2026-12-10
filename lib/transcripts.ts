@@ -12,14 +12,14 @@ const STOPWORDS = new Set(
   ).split(" "),
 );
 
-export function keywords(query: string): string[] {
+export function keywords(query: string, limit = 12): string[] {
   const words = query
     .toLowerCase()
     .replace(/[^a-z0-9'\s-]/g, " ")
     .split(/\s+/)
     .map((w) => w.replace(/^['-]+|['-]+$/g, ""))
     .filter((w) => w.length > 1 && !STOPWORDS.has(w));
-  return [...new Set(words)].slice(0, 12);
+  return [...new Set(words)].slice(0, limit);
 }
 
 // Matches a keyword at the start of a word so "transition" also finds
