@@ -328,11 +328,11 @@ textarea {
 .send {
   position: absolute;
   right: 2px;
-  bottom: 2px;
+  bottom: 0;
   display: grid;
   place-items: center;
   width: 44px;
-  height: 40px;
+  height: 44px;
   padding: 0;
   border: 0;
   border-radius: 10px;

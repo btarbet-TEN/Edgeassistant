@@ -39,7 +39,7 @@ const SAMPLE_CONVERSATION = [
         id: "rec0DWXeLeABaPKyd",
         kind: "Resource",
         title: "Sequencing Ukulele Instruction (Resource Pack)",
-        url: "https://drive.google.com/file/d/1rEV8v51AZJ1DN-Mn-EtXGMvzio8apJ8H/view",
+        url: "https://example.invalid/fixtures/ukulele-pack.pdf",
         desc: "The companion pack with ready-to-use materials that follow the workshop's sequence.",
       },
     ],

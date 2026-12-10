@@ -2,17 +2,15 @@
 
 Next.js chat for ThriveCart Learn. Airtable is the editorial source. Gemini Flash-Lite is the first model selected for live evaluation. The direct API integration supports versions 2.5 and 3.1. The app also supports Claude and has a shared monthly request ceiling. Browser placement can be tested without an AI key, Airtable token, or Postgres.
 
-## ThriveCart placement test
+## Install EDGE Assistant in ThriveCart
 
-Save the current Zapier snippets and where they are installed. Use one real regular member account and test each placement before cutover. Use a Vercel test URL that the browser can open without Vercel authentication, and set `ALLOWED_PARENT_ORIGINS` to the actual Learn origin. If Learn nests the custom block in another frame, every ancestor must allow the assistant iframe, and the floating button's scope depends on where Learn runs its script.
-
-The initial placement-only build is on the isolated Vercel project `elementary-music-edge-assistant-staging`. Use `https://elementary-music-edge-assistant-staging-bryson-2285s-projects.vercel.app` for `https://YOUR-HOST` below. Model turns are disabled there. Ask “Where do I request a certificate?” or “This link is broken” to check that each embed can send and receive messages.
+Use these production snippets in ThriveCart Learn. Save a copy of the previous snippets before replacing them. Test both placements with an ordinary member account. The separate staging project requires Vercel staff sign-in.
 
 **Dedicated Assistant lesson**
 
 ```html
 <iframe
-  src="https://YOUR-HOST/"
+  src="https://elementary-music-edge-ai-review.vercel.app/"
   title="Elementary Music EDGE® Assistant"
   width="100%"
   height="680"
@@ -25,7 +23,7 @@ The initial placement-only build is on the isolated Vercel project `elementary-m
 **Main module library custom HTML block**
 
 ```html
-<script src="https://YOUR-HOST/widget.js" defer></script>
+<script src="https://elementary-music-edge-ai-review.vercel.app/widget.js" defer></script>
 ```
 
 Open the library as a member. Visit lessons through Learn navigation, open lessons directly, and reload. Verify the script survives the HTML editor, the avatar appears on each target page, and it starts collapsed on each fresh page. Check the launcher, close button, keyboard focus, scrolling, and member links on desktop and mobile. If Learn only loads the block on its own page, put the same snippet into a Learn-wide custom-code placement if the account offers one. The loader guards against duplicate snippets on one page. The supplied portrait is bundled at `public/avatar.png`. The placeholder is used if the portrait fails to load.
@@ -93,3 +91,23 @@ Keep the saved snippets for rollback as long as Zapier is available. After retir
 - Run `npm test` for deterministic routing, recommendation filtering, and link suppression.
 - Run `npm run test:links -- "december"` with the catalog token configured to probe matching destinations anonymously. Omit the title filter to scan the catalog. Sign-in responses, redirects, and successful anonymous responses still require a regular member check for production approval.
 - On the authenticated AI review Preview, `/api/review-check?case=regressions` reruns the current catalog cases against live Airtable.
+
+### Weekly recovery copy
+
+The optional GitHub Actions workflow runs each Sunday at 07:31 UTC. It streams production conversations, flags, deletion markers, and exchanges from one consistent Postgres snapshot through gzip and OpenPGP encryption. Only ciphertext is written to the runner or uploaded to Drive. The upload is checked against Drive's checksum. A separate daily job deletes matching archives at 30 days. GitHub may delay scheduled runs.
+
+1. Set the GitHub default branch to `release/edge-production`. Restrict repository write access to trusted maintainers.
+2. Keep the OpenPGP private recovery key in TEN's password manager. Set Actions secret `BACKUP_PUBLIC_KEY` to its ASCII-armored public encryption key. Set `SUPABASE_DATABASE_URL` to the restricted pooler URI with TLS and `SUPABASE_DATABASE_CA` to its CA certificate when required.
+3. Authorize an rclone Google Drive remote as a TEN account with access to the restricted backup folder. Use the built-in Drive client and save the remote's OAuth token JSON as Actions secret `EDGE_DRIVE_OAUTH_TOKEN`. Set Actions variable `EDGE_DRIVE_FOLDER_ID` to the folder ID. Keep its sharing restricted. Set `EDGE_BACKUPS_ENABLED` to `true`.
+4. Run **Private chat backup** from GitHub Actions. Confirm success, the encrypted file in Drive, and access to the recovery key. Check the workflow periodically. GitHub can pause scheduled workflows on inactive public repositories.
+
+To recover, download the archive onto a trusted encrypted disk. Use a fresh local PostgreSQL database with the migrations applied. Set `RESTORE_DATABASE_URL` to that local database. The commands below require a successful decryption before starting the transactional restore.
+
+```sh
+umask 077
+gpg --output recovered.jsonl.gz --decrypt edge-production-chats-YYYY-MM-DD.jsonl.gz.gpg &&
+gzip -t recovered.jsonl.gz &&
+gzip -dc recovered.jsonl.gz | node scripts/chat-backup.mjs restore
+```
+
+Check the restored chat count and flags. Remove the decrypted recovery file from the encrypted workspace after the drill.

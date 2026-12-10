@@ -24,14 +24,14 @@ async function main() {
         await page.goto("http://127.0.0.1:3001");
         const inline = page.frameLocator('iframe[title="Inline assistant"]');
         await inline.getByRole("heading", { name: title }).waitFor();
-        const portraitWidth = async (img: HTMLImageElement) => {
+        const portraitSize = async (img: HTMLImageElement) => {
           await img.decode();
-          return img.naturalWidth;
+          return [img.naturalWidth > 0, img.getBoundingClientRect().width, img.getBoundingClientRect().height];
         };
-        assert.equal(await inline.locator('img[src="/avatar.png"]').evaluate(portraitWidth), 1200);
+        assert.deepEqual(await inline.locator('img[src="/avatar.png"]').evaluate(portraitSize), [true, 36, 36]);
         const launcher = page.getByRole("button", { name: "Open " + title });
         await launcher.waitFor();
-        assert.equal(await launcher.locator('img[src$="/avatar.png"]').evaluate(portraitWidth), 1200);
+        assert.deepEqual(await launcher.locator('img[src$="/avatar.png"]').evaluate(portraitSize), [true, 49, 49]);
         assert.equal(await launcher.count(), 1);
         assert.equal(await launcher.getAttribute("aria-expanded"), "false");
         assert.equal(await page.locator("[data-edge-assistant-widget] iframe[src]").count(), 0);
@@ -42,6 +42,10 @@ async function main() {
         assert.ok(bounds && bounds.x >= 0 && bounds.y >= 0 && bounds.x + bounds.width <= viewport.width);
         const widget = page.frameLocator(`iframe[title="${title}"]`);
         await widget.getByRole("heading", { name: title }).waitFor();
+        for (const button of [widget.getByRole("button", { name: "Send", exact: true }), page.getByRole("button", { name: "Close assistant", exact: true })]) {
+          const target = await button.boundingBox();
+          assert.ok(target && target.width >= 44 && target.height >= 44);
+        }
         const textbox = widget.getByRole("textbox");
         await textbox.fill("Where do I request a certificate?");
         await textbox.press("Enter");

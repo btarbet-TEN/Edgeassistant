@@ -6,6 +6,7 @@ import {
   isReviewPreview,
 } from "./config";
 import { gzipSync, gunzipSync } from "node:zlib";
+import { waitUntil } from "@vercel/functions";
 import { createHash } from "node:crypto";
 import { databaseScope, getDatabase } from "./database";
 
@@ -71,53 +72,61 @@ export async function getCatalog(): Promise<Catalog> {
         inFlight = null;
       });
   }
+  if (cached && getDatabase()) {
+    waitUntil(inFlight);
+    return cached;
+  }
   return inFlight;
 }
 
 async function refreshCatalog(): Promise<Catalog> {
   const sql = getDatabase();
+  if (!sql) return loadCatalog();
   const scope = databaseScope();
   const key = snapshotKey();
-  if (sql) {
-    try {
-      const [row] = await sql<{ body: string | Snapshot }[]>`
+  return sql.begin(async tx => {
+    const readSnapshot = async () => {
+      const [row] = await tx<{ body: string | Snapshot }[]>`
         select body from edge_assistant.catalog_snapshots
         where scope = ${scope} and cache_key in (${key}, ${key.replace(":v2:", ":v1:")})
         and loaded_at > ${cached?.loadedAt ?? 0} order by loaded_at desc limit 1
       `;
-      const snapshot: Snapshot | undefined = typeof row?.body === "string"
+      if (!row) return;
+      const snapshot: Snapshot = typeof row.body === "string"
         ? JSON.parse(gunzipSync(Buffer.from(row.body, "base64")).toString("utf8"))
-        : row?.body;
-      if (snapshot && (!cached || snapshot.loadedAt > cached.loadedAt)) {
-        const items = new Map(snapshot.items.filter((item) => memberUrl(item.url)).map((item) => [item.id, item]));
-        const transcripts = new Map(snapshot.transcripts.filter(([id]) => items.has(id)));
-        cached = { items, transcripts, loadedAt: snapshot.loadedAt, promptText: buildPromptText(items) };
-      }
-      if (cached && Date.now() - cached.loadedAt < CATALOG_TTL_MS) return cached;
-    } catch {
-      console.error("Could not read the saved Airtable catalog.");
-    }
-  }
+        : row.body;
+      const items = new Map(snapshot.items.filter(item => memberUrl(item.url)).map(item => [item.id, item]));
+      const transcripts = new Map(snapshot.transcripts.filter(([id]) => items.has(id)));
+      cached = { items, transcripts, loadedAt: snapshot.loadedAt, promptText: buildPromptText(items) };
+    };
+    await readSnapshot();
+    if (cached && Date.now() - cached.loadedAt < CATALOG_TTL_MS) return cached;
 
-  const catalog = await loadCatalog();
-  if (sql) {
-    try {
-      const body: Snapshot = {
-        items: [...catalog.items.values()],
-        transcripts: [...catalog.transcripts],
-        loadedAt: catalog.loadedAt,
-      };
-      await sql`
-        insert into edge_assistant.catalog_snapshots (scope, cache_key, loaded_at, body)
-        values (${scope}, ${key}, ${catalog.loadedAt}, ${sql.json(gzipSync(JSON.stringify(body)).toString("base64"))})
-        on conflict (scope, cache_key) do update set loaded_at = excluded.loaded_at, body = excluded.body
-        where catalog_snapshots.loaded_at < excluded.loaded_at
-      `;
-    } catch {
-      console.error("Could not persist the refreshed Airtable catalog.");
+    const lockName = scope + "/" + key;
+    const [lock] = await tx`select pg_try_advisory_xact_lock(hashtextextended(${lockName}, 0)) as acquired`;
+    if (!lock.acquired) {
+      if (cached) {
+        retryAfter = Date.now() + 3_000;
+        return cached;
+      }
+      // Cold readers need the winning transaction to publish the first snapshot.
+      await tx`set local lock_timeout = '25s'`;
+      await tx`select pg_advisory_xact_lock(hashtextextended(${lockName}, 0))`;
     }
-  }
-  return catalog;
+    // Another instance may have published in between our first read and lock.
+    await readSnapshot();
+    if (cached && Date.now() - cached.loadedAt < CATALOG_TTL_MS) return cached;
+    const catalog = await loadCatalog();
+    const body: Snapshot = {
+      items: [...catalog.items.values()], transcripts: [...catalog.transcripts], loadedAt: catalog.loadedAt,
+    };
+    await tx`
+      insert into edge_assistant.catalog_snapshots (scope, cache_key, loaded_at, body)
+      values (${scope}, ${key}, ${catalog.loadedAt}, ${tx.json(gzipSync(JSON.stringify(body)).toString("base64"))})
+      on conflict (scope, cache_key) do update set loaded_at = excluded.loaded_at, body = excluded.body
+    `;
+    return catalog;
+  });
 }
 
 async function loadCatalog(): Promise<Catalog> {

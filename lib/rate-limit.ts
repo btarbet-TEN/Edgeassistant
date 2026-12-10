@@ -16,13 +16,16 @@ class MemoryLimiter {
     private readonly windowMs: number,
   ) {}
 
-  async limit(key: string) {
+  recent(key: string, now: number) {
+    return (this.hits.get(key) ?? []).filter(t => t > now - this.windowMs);
+  }
+
+  static claim(key: string, windows: MemoryLimiter[]) {
     const now = Date.now();
-    const recent = (this.hits.get(key) ?? []).filter((t) => now - t < this.windowMs);
-    const success = recent.length < this.max;
-    if (success) recent.push(now);
-    this.hits.set(key, recent);
-    return { success };
+    const recent = windows.map(window => window.recent(key, now));
+    if (windows.some((window, i) => recent[i].length >= window.max)) return false;
+    windows.forEach((window, i) => window.hits.set(key, [...recent[i], now]));
+    return true;
   }
 }
 
@@ -46,15 +49,13 @@ export async function checkRateLimit(visitor: string): Promise<boolean> {
   const kind = visitor.startsWith("click:") ? "click" : "chat";
   const key = kind + ":" + hashVisitor(visitor);
   if (sql) {
-    const [h, d] = await Promise.all([
-      claimWindow(sql, "hour:" + key, HOURLY_LIMIT, 3600),
-      claimWindow(sql, "day:" + key, DAILY_LIMIT, 86400),
-    ]);
-    return h && d;
+    const [row] = await sql<{ allowed: boolean }[]>`
+      select edge_assistant.claim_chat_windows(${databaseScope()}, ${key}, ${HOURLY_LIMIT}, ${DAILY_LIMIT}) as allowed
+    `;
+    return row?.allowed === true;
   }
   requireLocalMode();
-  const [h, d] = await Promise.all([hourly.limit(key), daily.limit(key)]);
-  return h.success && d.success;
+  return MemoryLimiter.claim(key, [hourly, daily]);
 }
 
 export async function checkLoginLimit(visitor: string): Promise<boolean> {
@@ -62,7 +63,7 @@ export async function checkLoginLimit(visitor: string): Promise<boolean> {
   const sql = getDatabase();
   if (sql) return claimWindow(sql, key, 10, 3600);
   requireLocalMode();
-  return (await login.limit(key)).success;
+  return MemoryLimiter.claim(key, [login]);
 }
 
 // The first X-Forwarded-For entry is the client address on Vercel.
