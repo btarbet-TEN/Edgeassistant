@@ -98,7 +98,7 @@ The GitHub Actions workflow is scheduled for Sundays at 07:31 UTC. It exports pr
 
 1. Set the GitHub default branch to `release/edge-production`. Restrict repository write access to trusted maintainers.
 2. Set Actions secret `SUPABASE_DATABASE_URL` to the restricted pooler URI with TLS and `SUPABASE_DATABASE_CA` to its CA certificate when required.
-3. Authorize the built-in rclone Google Drive client with a TEN account that can write to the backup folder. Store the OAuth token JSON in Actions secret `EDGE_DRIVE_OAUTH_TOKEN`. Set repository variable `EDGE_DRIVE_FOLDER_ID` to the folder ID and verify that folder sharing is restricted. Set repository variable `EDGE_BACKUPS_ENABLED` to `true`.
+3. Share the restricted TEN Shared Drive backup folder with `edge-backup@edge-assistant-backups.iam.gserviceaccount.com`. In Google Cloud Shell run `bash ops/connect-backup-account.sh` from this checkout. It authorizes the production backup workflow to request a short-lived Drive token. Set the printed number in Actions variable `EDGE_BACKUP_PROJECT_NUMBER`, set `EDGE_DRIVE_FOLDER_ID` to the folder ID, then set `EDGE_BACKUPS_ENABLED` to `true`.
 4. Run **Private chat backup** from GitHub Actions and confirm the dated archive appears in the restricted folder. Check the workflow periodically. GitHub can pause scheduled workflows on inactive public repositories.
 
 To recover, download the archive to a trusted encrypted disk. Apply the migrations to a fresh local PostgreSQL database and set `RESTORE_DATABASE_URL` to its local connection string. In Bash, replace the date in the filename and run the following commands.

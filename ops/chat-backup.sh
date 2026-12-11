@@ -2,8 +2,11 @@
 set -euo pipefail
 umask 077
 : "${EDGE_DRIVE_FOLDER_ID:?Missing restricted backup folder ID}"
-: "${RCLONE_CONFIG_EDGE_TOKEN:?Missing Drive credentials}"
+: "${EDGE_DRIVE_ACCESS_TOKEN:?Missing short-lived Drive token}"
 export RCLONE_CONFIG_EDGE_TYPE=drive RCLONE_CONFIG_EDGE_ROOT_FOLDER_ID="$EDGE_DRIVE_FOLDER_ID"
+RCLONE_CONFIG_EDGE_TOKEN=$(jq -cn '{access_token:env.EDGE_DRIVE_ACCESS_TOKEN,token_type:"Bearer"}')
+export RCLONE_CONFIG_EDGE_TOKEN
+export RCLONE_CONFIG_EDGE_TEAM_DRIVE=0ALfbvpIX60DdUk9PVA
 export RCLONE_CONFIG_EDGE_SCOPE=drive
 case "${1:-}" in
   backup)

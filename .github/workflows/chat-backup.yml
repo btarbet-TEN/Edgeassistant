@@ -12,6 +12,9 @@ concurrency:
 jobs:
   archive:
     if: github.repository == 'btarbet-TEN/Edgeassistant' && vars.EDGE_BACKUPS_ENABLED == 'true' && github.ref_name == 'release/edge-production'
+    permissions:
+      contents: read
+      id-token: write
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -21,15 +24,23 @@ jobs:
       - run: sudo apt-get update -qq && sudo apt-get install -y rclone
       - if: github.event.schedule != '41 8 * * *'
         run: npm ci --omit=dev --ignore-scripts --no-audit
+      - id: drive
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: projects/${{ vars.EDGE_BACKUP_PROJECT_NUMBER }}/locations/global/workloadIdentityPools/edge-backup-github/providers/github
+          service_account: edge-backup@edge-assistant-backups.iam.gserviceaccount.com
+          create_credentials_file: false
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/drive
       - if: github.event.schedule != '41 8 * * *'
         run: bash ops/chat-backup.sh backup
         env:
           SUPABASE_DATABASE_URL: ${{ secrets.SUPABASE_DATABASE_URL }}
           SUPABASE_DATABASE_CA: ${{ secrets.SUPABASE_DATABASE_CA }}
-          RCLONE_CONFIG_EDGE_TOKEN: ${{ secrets.EDGE_DRIVE_OAUTH_TOKEN }}
+          EDGE_DRIVE_ACCESS_TOKEN: ${{ steps.drive.outputs.access_token }}
           EDGE_DRIVE_FOLDER_ID: ${{ vars.EDGE_DRIVE_FOLDER_ID }}
       - if: github.event.schedule == '41 8 * * *'
         run: bash ops/chat-backup.sh prune
         env:
-          RCLONE_CONFIG_EDGE_TOKEN: ${{ secrets.EDGE_DRIVE_OAUTH_TOKEN }}
+          EDGE_DRIVE_ACCESS_TOKEN: ${{ steps.drive.outputs.access_token }}
           EDGE_DRIVE_FOLDER_ID: ${{ vars.EDGE_DRIVE_FOLDER_ID }}
