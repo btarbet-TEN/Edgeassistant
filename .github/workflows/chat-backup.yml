@@ -26,7 +26,6 @@ jobs:
         env:
           SUPABASE_DATABASE_URL: ${{ secrets.SUPABASE_DATABASE_URL }}
           SUPABASE_DATABASE_CA: ${{ secrets.SUPABASE_DATABASE_CA }}
-          BACKUP_PUBLIC_KEY: ${{ secrets.BACKUP_PUBLIC_KEY }}
           RCLONE_CONFIG_EDGE_TOKEN: ${{ secrets.EDGE_DRIVE_OAUTH_TOKEN }}
           EDGE_DRIVE_FOLDER_ID: ${{ vars.EDGE_DRIVE_FOLDER_ID }}
       - if: github.event.schedule == '41 8 * * *'

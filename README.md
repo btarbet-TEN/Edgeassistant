@@ -94,20 +94,20 @@ Keep the saved snippets for rollback as long as Zapier is available. After retir
 
 ### Weekly recovery copy
 
-The optional GitHub Actions workflow runs each Sunday at 07:31 UTC. It streams production conversations, flags, deletion markers, and exchanges from one consistent Postgres snapshot through gzip and OpenPGP encryption. Only ciphertext is written to the runner or uploaded to Drive. The upload is checked against Drive's checksum. A separate daily job deletes matching archives at 30 days. GitHub may delay scheduled runs.
+The GitHub Actions workflow is scheduled for Sundays at 07:31 UTC. It exports production conversations, flags, deletion markers, and exchanges from one consistent Postgres snapshot. The runner creates a gzip archive in a private temporary directory, uploads it to the restricted TEN Google Drive folder over HTTPS, verifies the Drive checksum, and removes the temporary copy on exit. Google manages encryption at rest. Anyone with read access to the folder can download and read the chats. A daily cleanup removes matching archives once they reach 30 days. GitHub may delay scheduled runs.
 
 1. Set the GitHub default branch to `release/edge-production`. Restrict repository write access to trusted maintainers.
-2. Keep the OpenPGP private recovery key in TEN's password manager. Set Actions secret `BACKUP_PUBLIC_KEY` to its ASCII-armored public encryption key. Set `SUPABASE_DATABASE_URL` to the restricted pooler URI with TLS and `SUPABASE_DATABASE_CA` to its CA certificate when required.
-3. Authorize an rclone Google Drive remote as a TEN account with access to the restricted backup folder. Use the built-in Drive client and save the remote's OAuth token JSON as Actions secret `EDGE_DRIVE_OAUTH_TOKEN`. Set Actions variable `EDGE_DRIVE_FOLDER_ID` to the folder ID. Keep its sharing restricted. Set `EDGE_BACKUPS_ENABLED` to `true`.
-4. Run **Private chat backup** from GitHub Actions. Confirm success, the encrypted file in Drive, and access to the recovery key. Check the workflow periodically. GitHub can pause scheduled workflows on inactive public repositories.
+2. Set Actions secret `SUPABASE_DATABASE_URL` to the restricted pooler URI with TLS and `SUPABASE_DATABASE_CA` to its CA certificate when required.
+3. Authorize the built-in rclone Google Drive client with a TEN account that can write to the backup folder. Store the OAuth token JSON in Actions secret `EDGE_DRIVE_OAUTH_TOKEN`. Set repository variable `EDGE_DRIVE_FOLDER_ID` to the folder ID and verify that folder sharing is restricted. Set repository variable `EDGE_BACKUPS_ENABLED` to `true`.
+4. Run **Private chat backup** from GitHub Actions and confirm the dated archive appears in the restricted folder. Check the workflow periodically. GitHub can pause scheduled workflows on inactive public repositories.
 
-To recover, download the archive onto a trusted encrypted disk. Use a fresh local PostgreSQL database with the migrations applied. Set `RESTORE_DATABASE_URL` to that local database. The commands below require a successful decryption before starting the transactional restore.
+To recover, download the archive to a trusted encrypted disk. Apply the migrations to a fresh local PostgreSQL database and set `RESTORE_DATABASE_URL` to its local connection string. In Bash, replace the date in the filename and run the following commands.
 
-```sh
-umask 077
-gpg --output recovered.jsonl.gz --decrypt edge-production-chats-YYYY-MM-DD.jsonl.gz.gpg &&
-gzip -t recovered.jsonl.gz &&
-gzip -dc recovered.jsonl.gz | node scripts/chat-backup.mjs restore
+```bash
+set -euo pipefail
+archive=edge-production-chats-YYYY-MM-DD.jsonl.gz
+gzip -t "$archive"
+gzip -dc "$archive" | node scripts/chat-backup.mjs restore
 ```
 
-Check the restored chat count and flags. Remove the decrypted recovery file from the encrypted workspace after the drill.
+Verify the recovered chat count and flags, reconcile subsequent deletions, and remove the downloaded copy when finished.
