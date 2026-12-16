@@ -33,7 +33,7 @@ case "${1:-}" in
     jq -c '.capabilities' <<< "$folder"
     # Include earlier OpenPGP archives in the same retention period.
     pattern='/edge-production-chats-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].jsonl.gz'
-    rclone delete edge: --max-depth 1 --min-age 30d --drive-use-trash=false \
+    rclone delete edge: --max-depth 1 --min-age 30d --drive-use-trash=true \
       --include "$pattern" --include "$pattern.gpg"
     ;;
   *) exit 2 ;;
